@@ -61,15 +61,100 @@ class PlanTest(unittest.TestCase):
         self.assertTrue(body["enable_ssl_verification"])
 
 
-class ReportTest(unittest.TestCase):
-    def test_dry_run_report_never_holds_the_secret(self):
+class FakeGitLab:
+    """Stands in for the GitLab client: two pages of projects, no hooks."""
+
+    calls = []
+
+    def __init__(self, base, token):
+        self.token = token
+
+    def call(self, method, path, body=None):
+        FakeGitLab.calls.append((method, path, body))
+        if path.startswith("/groups/"):
+            page = int(path.rsplit("page=", 1)[1])
+            items = [PROJECTS[page - 1]]
+            return items, {"X-Next-Page": "2" if page == 1 else ""}
+        if method == "GET":
+            return [], {}
+        return {}, {}
+
+    pages = hooks.GitLab.pages
+
+
+class MainTest(unittest.TestCase):
+    TOKEN, SECRET = "glpat-admin-value", "hook-secret-value"
+
+    def setUp(self):
+        FakeGitLab.calls = []
+        self._orig = hooks.GitLab
+        hooks.GitLab = FakeGitLab
+        os.environ["T_TOKEN"], os.environ["T_SECRET"] = self.TOKEN, self.SECRET
+
+    def tearDown(self):
+        hooks.GitLab = self._orig
+        os.environ.pop("T_TOKEN", None)
+        os.environ.pop("T_SECRET", None)
+
+    def run_main(self, *extra):
+        argv = ["--gitlab-url", "https://gl.test", "--group", "vtc/nt", "--hook-url", URL,
+                "--token-env", "T_TOKEN", "--secret-env", "T_SECRET", *extra]
         out = io.StringIO()
         with redirect_stdout(out):
-            hooks.print_plan(hooks.plan(PROJECTS, {1: [], 2: []}, URL), applied=False)
-        text = out.getvalue()
+            hooks.main(argv)
+        return out.getvalue()
+
+    def test_dry_run_writes_nothing_and_never_prints_secrets(self):
+        text = self.run_main()
+        self.assertEqual({m for m, _, _ in FakeGitLab.calls}, {"GET"})
         self.assertIn("vtc/nt/a", text)
-        self.assertIn("create", text)
+        self.assertIn("vtc/nt/sub/b", text)
         self.assertIn("dry run", text)
+        self.assertNotIn(self.TOKEN, text)
+        self.assertNotIn(self.SECRET, text)
+
+    def test_lists_only_projects_owned_by_the_group(self):
+        self.run_main()
+        group_calls = [p for _, p, _ in FakeGitLab.calls if p.startswith("/groups/")]
+        self.assertTrue(group_calls[0].startswith("/groups/vtc%2Fnt/projects?"))
+        self.assertTrue(all("with_shared=false" in p for p in group_calls))
+        self.assertEqual(len(group_calls), 2)
+
+    def test_apply_creates_hooks_and_never_prints_secrets(self):
+        text = self.run_main("--apply")
+        posts = [(p, b) for m, p, b in FakeGitLab.calls if m == "POST"]
+        self.assertEqual([p for p, _ in posts], ["/projects/1/hooks", "/projects/2/hooks"])
+        self.assertEqual(posts[0][1]["token"], self.SECRET)
+        self.assertNotIn(self.TOKEN, text)
+        self.assertNotIn(self.SECRET, text)
+
+    def test_secret_is_trimmed(self):
+        os.environ["T_SECRET"] = self.SECRET + "\n"
+        self.run_main("--apply")
+        posts = [b for m, _, b in FakeGitLab.calls if m == "POST"]
+        self.assertEqual(posts[0]["token"], self.SECRET)
+
+    def test_rejects_a_comma_separated_secret(self):
+        os.environ["T_SECRET"] = "old-secret,new-secret"
+        with self.assertRaises(SystemExit) as cm:
+            self.run_main("--apply")
+        self.assertNotIn("old-secret", str(cm.exception))
+        self.assertEqual(FakeGitLab.calls, [])
+
+
+class HTTPErrorTest(unittest.TestCase):
+    def test_error_message_does_not_echo_the_body(self):
+        import urllib.error
+        from unittest import mock
+
+        err = urllib.error.HTTPError("https://gl.test", 403, "Forbidden", {}, io.BytesIO(b"secret-echo"))
+        with mock.patch.object(hooks.urllib.request, "urlopen", side_effect=err):
+            with self.assertRaises(SystemExit) as cm:
+                hooks.GitLab("https://gl.test", "glpat-admin-value").call("GET", "/projects/1/hooks")
+        msg = str(cm.exception)
+        self.assertIn("403", msg)
+        self.assertNotIn("secret-echo", msg)
+        self.assertNotIn("glpat-admin-value", msg)
 
 
 if __name__ == "__main__":

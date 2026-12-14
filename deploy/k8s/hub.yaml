@@ -41,7 +41,7 @@ spec:
             - name: HUB_API_TOKEN
               valueFrom: { secretKeyRef: { name: git-event-hub-env, key: HUB_API_TOKEN } }
             - name: HUB_ADMIN_TOKEN
-              valueFrom: { secretKeyRef: { name: git-event-hub-env, key: HUB_ADMIN_TOKEN } }
+              valueFrom: { secretKeyRef: { name: git-event-hub-env, key: HUB_ADMIN_TOKEN, optional: true } }
             - name: OMB_GITHUB_EVENT_SECRET
               valueFrom: { secretKeyRef: { name: git-event-hub-env, key: OMB_GITHUB_EVENT_SECRET } }
             - name: OMB_GITLAB_EVENT_SECRET

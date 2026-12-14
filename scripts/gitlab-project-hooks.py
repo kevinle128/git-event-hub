@@ -121,15 +121,19 @@ def main(argv=None):
     ap.add_argument("--apply", action="store_true", help="write the changes (default is a dry run)")
     args = ap.parse_args(argv)
 
-    token, secret = os.environ.get(args.token_env, ""), os.environ.get(args.secret_env, "")
+    token = os.environ.get(args.token_env, "").strip()
+    secret = os.environ.get(args.secret_env, "").strip()
     if not token:
         sys.exit(f"{args.token_env} is empty")
     if not secret:
         sys.exit(f"{args.secret_env} is empty")
+    if "," in secret:
+        # The hub accepts a comma-separated list during a rotation; a project hook holds one token.
+        sys.exit(f"{args.secret_env} holds several comma-separated tokens; pass a single-token variable")
 
     gl = GitLab(args.gitlab_url, token)
     group = urllib.parse.quote(args.group, safe="")
-    projects = list(gl.pages(f"/groups/{group}/projects?include_subgroups=true&archived=false&simple=true"))
+    projects = list(gl.pages(f"/groups/{group}/projects?include_subgroups=true&with_shared=false&archived=false&simple=true"))
     hooks = {p["id"]: list(gl.pages(f"/projects/{p['id']}/hooks")) for p in projects}
     actions = plan(projects, hooks, args.hook_url, args.rotate_secret)
     if args.apply:

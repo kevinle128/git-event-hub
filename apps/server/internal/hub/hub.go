@@ -205,9 +205,12 @@ func (h *Hub) DeleteConsumer(ctx context.Context, name string) error {
 }
 
 // reloadConsumers reads the subscriptions from the database and rebuilds the
-// runtime with them. The caller holds consumerMu.
+// runtime with them. The caller holds consumerMu. The write is already
+// committed, so a cancelled request must not leave the runtime stale.
 func (h *Hub) reloadConsumers(ctx context.Context) error {
-	consumers, err := h.store.LoadConsumers(ctx)
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	consumers, err := h.store.LoadConsumers(rctx)
 	if err != nil {
 		return err
 	}
