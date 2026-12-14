@@ -1,0 +1,75 @@
+# Daily pg_dump in custom format to the PVC hub-backups; the newest 7 dumps stay.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: hub-backups
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+    # A local-path claim stays Pending until a pod uses it, so it must not block earlier waves.
+    argocd.argoproj.io/sync-wave: "3"
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: postgres-backup
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+spec:
+  schedule: "0 3 * * *"
+  timeZone: Asia/Ho_Chi_Minh
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 3600
+      template:
+        spec:
+          enableServiceLinks: false
+          restartPolicy: Never
+          containers:
+            - name: backup
+              image: postgres:16-alpine
+              env:
+                - { name: PGHOST, value: postgres }
+                - { name: PGUSER, value: postgres }
+                - { name: PGDATABASE, value: git-event-hub }
+                - name: PGPASSWORD
+                  valueFrom: { secretKeyRef: { name: git-event-hub-env, key: POSTGRES_PASSWORD } }
+              command:
+                - sh
+                - -c
+                - |
+                  set -eu
+                  # A Job holds this lock from cleanup through rotation, so a manual Job waits
+                  # while a scheduled one still writes. The kernel drops the lock when the
+                  # holder dies, so a partial file seen under the lock belongs to a dead run.
+                  exec 9>/backups/.lock
+                  flock 9
+                  find /backups -maxdepth 1 -name '*.partial' -exec rm -f {} +
+                  file="/backups/git-event-hub-$(date +%Y%m%d-%H%M%S).dump"
+                  trap 'rm -f "$file.partial"' EXIT
+                  pg_dump -Fc -f "$file.partial"
+                  mv "$file.partial" "$file"
+                  ls -1t /backups/git-event-hub-*.dump | tail -n +8 | xargs -r rm -f
+                  ls -l /backups
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  memory: 256Mi
+              volumeMounts:
+                - name: backups
+                  mountPath: /backups
+          volumes:
+            - name: backups
+              persistentVolumeClaim:
+                claimName: hub-backups

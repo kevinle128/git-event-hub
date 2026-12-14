@@ -603,27 +603,27 @@ Run these in `apps/server`.
 | `go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint run ./...` | Lint. |
 | `go generate ./internal/api` | Regenerate `internal/api/openapi.gen.go` after you edit `api/openapi.yaml`. |
 
-CI (`.github/workflows/ci.yml`) runs: the generated code is up to date, vet, lint, tests on SQLite and on Postgres, `-check` on the example configuration, `-check` on `deploy/komodo/config/config.yaml`, and the Docker build. The web job runs `bun run check-types` and `bun run build`.
+CI (`.github/workflows/ci.yml`) runs: the generated code is up to date, vet, lint, tests on SQLite and on Postgres, `-check` on the example configuration, `-check` on `deploy/k8s/config/config.yaml`, the render check of `deploy/k8s` (`deploy/k8s/check.sh`), and the Docker build. The web job runs `bun run check-types` and `bun run build`.
 
 The script `bun run dev:server` runs `go run cmd/server/main.go` without `-config`. Set `HUB_CONFIG` first, or use the commands above.
 
 ## Deploy
 
-A merge to `master` builds the hub image and deploys the Komodo stack `git-event-hub` on the VTC dev server (`103.82.28.49`). The workflow is `.github/workflows/deploy.yml`. The operator steps, the Variable names, the runner and the rollback are in `docs/deploy.md`.
+A merge to `master` builds the hub image and commits its tag to `deploy/k8s/kustomization.yaml`. Argo CD syncs the K3s cluster `common-dev` on the VTC dev server (`103.82.28.49`) from that file. The workflow is `.github/workflows/deploy.yml`. The operator steps, the Secret names, the cutover and the rollback are in `docs/deploy.md` and `deploy/k8s/README.md`.
 
-The stack rules for that server are in operator-master at `.claude/skills/deploy-vtc-komodo/SKILL.md`. Agent-Memory uses the same build-and-deploy pattern. Its runbook is `.claude/skills/deploy-agent-memory/SKILL.md` in operator-master.
+The cluster rules are in operator-master at `docs/k3s-services.md` and the skill `.claude/skills/deploy-git-event-hub/SKILL.md`.
 
 - The workflow builds `apps/server/Dockerfile` and pushes `ghcr.io/kevinle128/git-event-hub:<short-sha>`. It does not push a `latest` tag. Each tag stays in GHCR.
-- A self-hosted runner with the label `git-event-hub-deploy` then runs `deploy/komodo/deploy-revision.py`. The script sets `HUB_BUILD_REVISION` in the stack environment and deploys the stack. The Komodo API listens on `localhost:9120` of the server, so the runner runs on that server.
-- A deploy starts only after CI on `master` succeeds. The deploy workflow checks `deploy/komodo/config/config.yaml` again before it pushes the image. A pull request does not deploy.
-- Do not run Compose by hand on the server.
+- The deploy job then sets `newTag` in `deploy/k8s/kustomization.yaml` and pushes that commit (`[skip ci]`) to `master`. Argo CD applies it.
+- A deploy starts only after CI on `master` succeeds. The deploy workflow checks `deploy/k8s/config/config.yaml` again before it pushes the image. A pull request does not deploy.
+- Do not `kubectl edit` live objects. Self-heal reverts them. Change Git.
 - **Run one instance only.** The dispatchers do not support several replicas. Two instances would send events twice and break the order.
 - **Back up Postgres before a schema change** (a new migration). A code-only deploy needs no backup. The backup command is in `docs/deploy.md`.
 - Migrations run at start. Keep `migrations/postgres` and `migrations/sqlite` in step.
-- Put secrets in Komodo Variables. The stack environment maps them. Never put a secret in the config file or in the compose file. The names are in `docs/deploy.md`.
-- Edit `deploy/komodo/config/config.yaml` to change subscribers or sinks. Compose mounts that directory, so the hub sees a replaced file. A restart is needed only for `server`, `database`, `log` and environment variables. A change reaches the server on the next deploy.
+- Put secrets in the Kubernetes Secret `git-event-hub-env`, created by hand from the OMB Vault. Never put a secret in the config file or in Git. The key names are in `deploy/k8s/README.md`.
+- Edit `deploy/k8s/config/config.yaml` to change subscribers or sinks. The ConfigMap is mounted as a directory, so the hub sees the updated file within seconds after Argo CD syncs it. A restart is needed only for `server`, `database`, `log` and environment variables.
 - The image has no cgo and no SQLite. It runs as the user `hub`. The health check calls `/healthz`.
-- The hub listens on `127.0.0.1` of the server. Tailscale Funnel on port 8443 is the public front. See `docs/deploy.md`.
+- The hub publishes host port 8099 on the tailnet address of the node (`100.88.18.71`). Tailscale Funnel on port 8443 is the public front. In the cluster, other services call `http://hub.git-event-hub.svc.cluster.local:8080`. See `docs/deploy.md`.
 
 ## Human setup
 
@@ -679,7 +679,7 @@ Then add the GitLab username of each member to `identities.gitlab`. Add every bo
 
 ### 3. Secrets
 
-Set these variables in the environment of the hub. Do not write them in the config file or in Git. On the Komodo stack, each name is filled from a Variable. The Variable names and the stack environment lines are in `docs/deploy.md`. A person creates those Variables. The deploy job does not write them.
+Set these variables in the environment of the hub. Do not write them in the config file or in Git. On K3s, each name is a key of the Secret `git-event-hub-env`. The key names are in `deploy/k8s/README.md`. A person creates the Secret. The deploy job does not write it.
 
 | Variable | Used for |
 |---|---|

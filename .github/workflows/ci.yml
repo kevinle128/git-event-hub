@@ -59,7 +59,10 @@ jobs:
           HUB_API_TOKEN: ci
           OMB_GITHUB_EVENT_SECRET: ci
           OMB_GITLAB_EVENT_SECRET: ci
-        run: go run ./cmd/server -check -config ../../deploy/komodo/config/config.yaml
+        run: go run ./cmd/server -check -config ../../deploy/k8s/config/config.yaml
+      - name: K3s manifests render and keep the hub invariants
+        working-directory: .
+        run: bash deploy/k8s/check.sh
       - name: Docker image builds
         run: docker build -t git-event-hub:ci .
 
