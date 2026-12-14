@@ -18,7 +18,8 @@ fail=0
 # expect <description> <yq expression that selects documents and prints a boolean>
 expect() {
   local got
-  got="$(yq eval-all "$2" "$out" | grep -v '^---$' | sort -u | tr '\n' ' ')"
+  # sed, not grep -v: grep exits 1 on empty input, which set -e and pipefail turn into a silent abort.
+  got="$(yq eval-all "$2" "$out" | sed '/^---$/d' | sort -u | tr '\n' ' ')"
   if [ "$got" != "true " ]; then
     echo "FAIL: $1 (got: ${got:-nothing})" >&2
     fail=1
