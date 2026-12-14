@@ -20,6 +20,9 @@ log:
 
 api:
   tokenEnv: HUB_API_TOKEN
+  # Bearer of the subscription API (/api/subscriptions/*). While the variable is
+  # empty, that API answers 503.
+  adminTokenEnv: HUB_ADMIN_TOKEN
 
 # One entry per forge. The name is the URL path: POST /hooks/<name>.
 sources:
@@ -33,7 +36,8 @@ sources:
   - name: gitlab
     type: gitlab
     secretEnv: GITLAB_WEBHOOK_TOKEN
-    repos: ["kevinle128/*"]
+    # Every project of the GitLab group vtc/nt, also in subgroups ("**" matches "/").
+    repos: ["vtc/nt/**"]
 
 defaults:
   kinds: [opened, pushed, ci.finished, review.finished, comment, conflict, merged, closed]

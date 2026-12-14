@@ -22,6 +22,7 @@ import (
 )
 
 const (
+	AdminAuthScopes  adminAuthContextKey  = "adminAuth.Scopes"
 	BearerAuthScopes bearerAuthContextKey = "bearerAuth.Scopes"
 )
 
@@ -64,6 +65,60 @@ func (e HealthStatus) Valid() bool {
 	case DatabaseUnavailable:
 		return true
 	case Ok:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SubscriptionInputKinds.
+const (
+	CiFinished     SubscriptionInputKinds = "ci.finished"
+	Closed         SubscriptionInputKinds = "closed"
+	Comment        SubscriptionInputKinds = "comment"
+	Conflict       SubscriptionInputKinds = "conflict"
+	Merged         SubscriptionInputKinds = "merged"
+	Opened         SubscriptionInputKinds = "opened"
+	Pushed         SubscriptionInputKinds = "pushed"
+	ReviewFinished SubscriptionInputKinds = "review.finished"
+)
+
+// Valid indicates whether the value is a known member of the SubscriptionInputKinds enum.
+func (e SubscriptionInputKinds) Valid() bool {
+	switch e {
+	case CiFinished:
+		return true
+	case Closed:
+		return true
+	case Comment:
+		return true
+	case Conflict:
+		return true
+	case Merged:
+		return true
+	case Opened:
+		return true
+	case Pushed:
+		return true
+	case ReviewFinished:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SubscriptionInputProviders.
+const (
+	SubscriptionInputProvidersGithub SubscriptionInputProviders = "github"
+	SubscriptionInputProvidersGitlab SubscriptionInputProviders = "gitlab"
+)
+
+// Valid indicates whether the value is a known member of the SubscriptionInputProviders enum.
+func (e SubscriptionInputProviders) Valid() bool {
+	switch e {
+	case SubscriptionInputProvidersGithub:
+		return true
+	case SubscriptionInputProvidersGitlab:
 		return true
 	default:
 		return false
@@ -126,20 +181,26 @@ func (e ListDeliveriesParamsOutcome) Valid() bool {
 
 // Defines values for ListEventsParamsProvider.
 const (
-	Github ListEventsParamsProvider = "github"
-	Gitlab ListEventsParamsProvider = "gitlab"
+	ListEventsParamsProviderGithub ListEventsParamsProvider = "github"
+	ListEventsParamsProviderGitlab ListEventsParamsProvider = "gitlab"
 )
 
 // Valid indicates whether the value is a known member of the ListEventsParamsProvider enum.
 func (e ListEventsParamsProvider) Valid() bool {
 	switch e {
-	case Github:
+	case ListEventsParamsProviderGithub:
 		return true
-	case Gitlab:
+	case ListEventsParamsProviderGitlab:
 		return true
 	default:
 		return false
 	}
+}
+
+// AdminCheck defines model for AdminCheck.
+type AdminCheck struct {
+	// Status Always "ok".
+	Status string `json:"status"`
 }
 
 // Delivery defines model for Delivery.
@@ -221,6 +282,38 @@ type StoredEvent struct {
 	Targets    []TargetState `json:"targets"`
 }
 
+// Subscription defines model for Subscription.
+type Subscription struct {
+	Consumer  string    `json:"consumer"`
+	CreatedAt time.Time `json:"createdAt"`
+	Id        int64     `json:"id"`
+	Kinds     []string  `json:"kinds"`
+	Providers []string  `json:"providers"`
+	UpdatedAt time.Time `json:"updatedAt"`
+	Url       string    `json:"url"`
+}
+
+// SubscriptionInput defines model for SubscriptionInput.
+type SubscriptionInput struct {
+	// Kinds Event kinds to receive. Must not be empty.
+	Kinds []SubscriptionInputKinds `json:"kinds"`
+
+	// Providers Forges to receive events from. Must not be empty.
+	Providers []SubscriptionInputProviders `json:"providers"`
+
+	// Secret HMAC key for the signature header. Stored in the hub database; never returned.
+	Secret string `json:"secret"`
+
+	// Url Absolute http or https URL that receives one POST per event.
+	Url string `json:"url"`
+}
+
+// SubscriptionInputKinds defines model for SubscriptionInput.Kinds.
+type SubscriptionInputKinds string
+
+// SubscriptionInputProviders defines model for SubscriptionInput.Providers.
+type SubscriptionInputProviders string
+
 // TargetState defines model for TargetState.
 type TargetState struct {
 	Attempts   int              `json:"attempts"`
@@ -234,11 +327,20 @@ type TargetState struct {
 // TargetStateState defines model for TargetState.State.
 type TargetStateState string
 
+// AdminDisabled defines model for AdminDisabled.
+type AdminDisabled = Error
+
 // BadRequest defines model for BadRequest.
 type BadRequest = Error
 
+// Forbidden defines model for Forbidden.
+type Forbidden = Error
+
 // Unauthorized defines model for Unauthorized.
 type Unauthorized = Error
+
+// adminAuthContextKey is the context key for adminAuth security scheme
+type adminAuthContextKey string
 
 // bearerAuthContextKey is the context key for bearerAuth security scheme
 type bearerAuthContextKey string
@@ -278,17 +380,32 @@ type ListEventsParamsProvider string
 // ReceiveHookJSONBody defines parameters for ReceiveHook.
 type ReceiveHookJSONBody map[string]interface{}
 
+// PutSubscriptionJSONRequestBody defines body for PutSubscription for application/json ContentType.
+type PutSubscriptionJSONRequestBody = SubscriptionInput
+
 // ReceiveHookJSONRequestBody defines body for ReceiveHook for application/json ContentType.
 type ReceiveHookJSONRequestBody ReceiveHookJSONBody
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
+	// Check the admin token.
+	// (GET /api/admin/check)
+	CheckAdmin(ctx echo.Context) error
 	// The delivery log, newest first. One entry per attempt and sink.
 	// (GET /api/deliveries)
 	ListDeliveries(ctx echo.Context, params ListDeliveriesParams) error
 	// Stored events, newest first, with their delivery state per sink.
 	// (GET /api/events)
 	ListEvents(ctx echo.Context, params ListEventsParams) error
+	// Remove a subscription and drop its pending deliveries.
+	// (DELETE /api/subscriptions/{consumer})
+	DeleteSubscription(ctx echo.Context, consumer string) error
+	// The current settings of a consumer. The secret is never returned.
+	// (GET /api/subscriptions/{consumer})
+	GetSubscription(ctx echo.Context, consumer string) error
+	// Create or replace the subscription of a consumer.
+	// (PUT /api/subscriptions/{consumer})
+	PutSubscription(ctx echo.Context, consumer string) error
 	// Liveness and database health. Public; carries no repository data.
 	// (GET /healthz)
 	GetHealth(ctx echo.Context) error
@@ -303,6 +420,17 @@ type ServerInterface interface {
 // ServerInterfaceWrapper converts echo contexts to parameters.
 type ServerInterfaceWrapper struct {
 	Handler ServerInterface
+}
+
+// CheckAdmin converts echo context to params.
+func (w *ServerInterfaceWrapper) CheckAdmin(ctx echo.Context) error {
+	var err error
+
+	ctx.Set(string(AdminAuthScopes), []string{})
+
+	// Invoke the callback with all the unmarshaled arguments
+	err = w.Handler.CheckAdmin(ctx)
+	return err
 }
 
 // ListDeliveries converts echo context to params.
@@ -422,6 +550,60 @@ func (w *ServerInterfaceWrapper) ListEvents(ctx echo.Context) error {
 	return err
 }
 
+// DeleteSubscription converts echo context to params.
+func (w *ServerInterfaceWrapper) DeleteSubscription(ctx echo.Context) error {
+	var err error
+	// ------------- Path parameter "consumer" -------------
+	var consumer string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "consumer", ctx.Param("consumer"), &consumer, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: ""})
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("Invalid format for parameter consumer: %s", err))
+	}
+
+	ctx.Set(string(AdminAuthScopes), []string{})
+
+	// Invoke the callback with all the unmarshaled arguments
+	err = w.Handler.DeleteSubscription(ctx, consumer)
+	return err
+}
+
+// GetSubscription converts echo context to params.
+func (w *ServerInterfaceWrapper) GetSubscription(ctx echo.Context) error {
+	var err error
+	// ------------- Path parameter "consumer" -------------
+	var consumer string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "consumer", ctx.Param("consumer"), &consumer, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: ""})
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("Invalid format for parameter consumer: %s", err))
+	}
+
+	ctx.Set(string(AdminAuthScopes), []string{})
+
+	// Invoke the callback with all the unmarshaled arguments
+	err = w.Handler.GetSubscription(ctx, consumer)
+	return err
+}
+
+// PutSubscription converts echo context to params.
+func (w *ServerInterfaceWrapper) PutSubscription(ctx echo.Context) error {
+	var err error
+	// ------------- Path parameter "consumer" -------------
+	var consumer string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "consumer", ctx.Param("consumer"), &consumer, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: ""})
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("Invalid format for parameter consumer: %s", err))
+	}
+
+	ctx.Set(string(AdminAuthScopes), []string{})
+
+	// Invoke the callback with all the unmarshaled arguments
+	err = w.Handler.PutSubscription(ctx, consumer)
+	return err
+}
+
 // GetHealth converts echo context to params.
 func (w *ServerInterfaceWrapper) GetHealth(ctx echo.Context) error {
 	var err error
@@ -505,8 +687,12 @@ func RegisterHandlersWithOptions(router EchoRouter, si ServerInterface, options 
 		Handler: si,
 	}
 
+	router.GET(options.BaseURL+"/api/admin/check", wrapper.CheckAdmin, options.OperationMiddlewares["checkAdmin"]...)
 	router.GET(options.BaseURL+"/api/deliveries", wrapper.ListDeliveries, options.OperationMiddlewares["listDeliveries"]...)
 	router.GET(options.BaseURL+"/api/events", wrapper.ListEvents, options.OperationMiddlewares["listEvents"]...)
+	router.DELETE(options.BaseURL+"/api/subscriptions/:consumer", wrapper.DeleteSubscription, options.OperationMiddlewares["deleteSubscription"]...)
+	router.GET(options.BaseURL+"/api/subscriptions/:consumer", wrapper.GetSubscription, options.OperationMiddlewares["getSubscription"]...)
+	router.PUT(options.BaseURL+"/api/subscriptions/:consumer", wrapper.PutSubscription, options.OperationMiddlewares["putSubscription"]...)
 	router.GET(options.BaseURL+"/healthz", wrapper.GetHealth, options.OperationMiddlewares["getHealth"]...)
 	router.POST(options.BaseURL+"/hooks/:source", wrapper.ReceiveHook, options.OperationMiddlewares["receiveHook"]...)
 	router.GET(options.BaseURL+"/metrics", wrapper.GetMetrics, options.OperationMiddlewares["getMetrics"]...)
@@ -518,39 +704,56 @@ func RegisterHandlersWithOptions(router EchoRouter, si ServerInterface, options 
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
+	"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",
+	"Vovebrf/DAAA//8=",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

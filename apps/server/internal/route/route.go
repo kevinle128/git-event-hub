@@ -6,6 +6,10 @@
 // follows the owner. Subscribers may also follow GitHub repositories by glob;
 // GitLab merge requests go only to their author. No other subscriber ever
 // receives an event.
+//
+// A consumer subscription is a system that registered through the API. It
+// receives every event of its providers and kinds, whoever opened the pull
+// request, on top of the person routing.
 package route
 
 import (
@@ -37,11 +41,31 @@ func (t Target) Key() string { return config.Key(t.Subscriber, t.Sink) }
 
 // Router is built from one configuration and is safe for concurrent use.
 type Router struct {
+	consumers      []consumer
 	kinds          map[prevents.Kind]bool
 	commentAuthors glob.Set
 	reviewAuthors  glob.Set
 	owners         map[prevents.Provider]map[string]int // login (lower case) -> index in subs
 	subs           []subscriber
+}
+
+// Consumer is a subscription that a system made through the API. A consumer
+// with no kinds or no providers receives nothing; the API refuses to store
+// one, because an empty list reads as "all" elsewhere.
+type Consumer struct {
+	Name      string
+	Kinds     []string
+	Providers []string
+}
+
+type consumer struct {
+	name      string
+	kinds     map[prevents.Kind]bool
+	providers map[prevents.Provider]bool
+}
+
+func (c consumer) match(e prevents.Event) bool {
+	return c.providers[e.Provider] && c.kinds[e.Kind]
 }
 
 type subscriber struct {
@@ -61,9 +85,9 @@ type sinkRoute struct {
 	filter matcher
 }
 
-// New compiles the routing of a configuration. Disabled subscribers and
-// sinks are left out.
-func New(c *config.Config) (*Router, error) {
+// New compiles the routing of a configuration and the consumer subscriptions.
+// Disabled subscribers and sinks are left out.
+func New(c *config.Config, consumers ...Consumer) (*Router, error) {
 	ca, err := glob.CompileSet(c.Defaults.CommentAuthors)
 	if err != nil {
 		return nil, err
@@ -80,6 +104,13 @@ func New(c *config.Config) (*Router, error) {
 	}
 	for _, p := range prevents.Providers {
 		r.owners[p] = map[string]int{}
+	}
+	for _, sc := range consumers {
+		cs := consumer{name: sc.Name, kinds: kindSet(sc.Kinds), providers: map[prevents.Provider]bool{}}
+		for _, p := range sc.Providers {
+			cs.providers[prevents.Provider(p)] = true
+		}
+		r.consumers = append(r.consumers, cs)
 	}
 	for _, sc := range c.Subscribers {
 		if !sc.On() {
@@ -156,12 +187,6 @@ func (r *Router) Route(e prevents.Event) ([]Target, string) {
 			}
 		}
 	}
-	if len(picked) == 0 {
-		if e.Author == nil || *e.Author == "" {
-			return nil, ReasonNoOwner
-		}
-		return nil, ReasonNoSubscriber
-	}
 	var out []Target
 	// Walk in configuration order so the result is stable.
 	for i, s := range r.subs {
@@ -174,19 +199,39 @@ func (r *Router) Route(e prevents.Event) ([]Target, string) {
 			}
 		}
 	}
-	if len(out) == 0 {
-		return nil, ReasonFiltered
+	for _, c := range r.consumers {
+		if c.match(e) {
+			out = append(out, Target{Subscriber: config.ConsumerSubscriber, Sink: c.name})
+		}
 	}
-	return out, ""
+	if len(out) > 0 {
+		return out, ""
+	}
+	switch {
+	case len(picked) > 0:
+		return nil, ReasonFiltered
+	case e.Author == nil || *e.Author == "":
+		return nil, ReasonNoOwner
+	}
+	return nil, ReasonNoSubscriber
 }
 
-// Keys returns the queue names of every enabled sink.
+// Keys returns the queue names of every enabled sink and consumer.
 func (r *Router) Keys() []string {
 	var out []string
 	for _, s := range r.subs {
 		for _, k := range s.sinks {
 			out = append(out, config.Key(s.id, k.name))
 		}
+	}
+	return append(out, r.ConsumerKeys()...)
+}
+
+// ConsumerKeys returns the queue name of every consumer subscription.
+func (r *Router) ConsumerKeys() []string {
+	out := make([]string, 0, len(r.consumers))
+	for _, c := range r.consumers {
+		out = append(out, config.ConsumerKey(c.name))
 	}
 	return out
 }

@@ -63,6 +63,9 @@ jobs:
       - name: K3s manifests render and keep the hub invariants
         working-directory: .
         run: bash deploy/k8s/check.sh
+      - name: GitLab hook script tests
+        working-directory: .
+        run: python3 -m unittest scripts/test_gitlab_project_hooks.py
       - name: Docker image builds
         run: docker build -t git-event-hub:ci .
 

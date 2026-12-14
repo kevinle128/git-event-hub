@@ -154,3 +154,20 @@ func TestNewStoreFailsOnBadFile(t *testing.T) {
 	_, err = NewStore(filepath.Join(t.TempDir(), "missing.yaml"), nil, zap.NewNop())
 	assert.Error(t, err)
 }
+
+func TestAdminTokenEnvDefaultsAndCanBeNamed(t *testing.T) {
+	c, err := Parse([]byte(minimal))
+	require.NoError(t, err)
+	assert.Equal(t, "HUB_ADMIN_TOKEN", c.API.AdminTokenEnv)
+
+	c, err = Parse([]byte(strings.Replace(minimal, "sources:", "api: {adminTokenEnv: OTHER_ADMIN}\nsources:", 1)))
+	require.NoError(t, err)
+	assert.Equal(t, "OTHER_ADMIN", c.API.AdminTokenEnv)
+}
+
+func TestConsumerQueuesCannotCollideWithSubscribers(t *testing.T) {
+	assert.Equal(t, "consumer/plane:a", ConsumerKey("plane:a"))
+	_, err := Parse([]byte(strings.Replace(minimal, "id: kevin", "id: consumer", 1)))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "reserved")
+}

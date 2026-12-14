@@ -42,9 +42,33 @@ Funnel on the VTC dev server uses port 8443. It removes the path prefix, then fo
 
 `hostPort` does not answer on `127.0.0.1`, so Funnel must point at the tailnet address. Use `tailscale funnel --bg --https=8443 --set-path=/git-event-hub <target>`, never `tailscale serve` on that port.
 
-Funnel also exposes `/healthz`, `/metrics` and `/api/*` through the same public prefix. `HUB_API_TOKEN` must be a long random value. `/api/*` and `/metrics` refuse every request when it is empty, and a weak value is public. In-cluster callers use the Service, not Funnel.
+Funnel also exposes `/healthz`, `/metrics` and `/api/*` through the same public prefix. `HUB_API_TOKEN` and `HUB_ADMIN_TOKEN` must be long random values. The read endpoints refuse every request when `HUB_API_TOKEN` is empty, and the subscription API answers 503 when `HUB_ADMIN_TOKEN` is empty. A weak value is public. In-cluster callers use the Service, not Funnel.
 
 The hub sends events to OpenMausBot at `https://minis-mac-mini.taildae6a9.ts.net:8451/events/github-event` and `.../events/gitlab-event`. The pod must be able to open those URLs on the tailnet. If it cannot, set `hostNetwork: true` and `dnsPolicy: ClusterFirstWithHostNet` on the hub pod (as GoClaw does) and test again.
+
+## Subscription API
+
+Systems such as Plane subscribe through `PUT /api/subscriptions/{consumer}` with the admin token (`HUB_ADMIN_TOKEN`, key `HUB_ADMIN_TOKEN` in the Secret). Add the key to the Secret `git-event-hub-env` from the OMB Vault before the deploy that ships the API. Without it the API answers 503 and the rest of the hub works. The admin token is a separate value from `HUB_API_TOKEN`. The README section "Consumer subscriptions" describes the endpoints. The deploy adds the table `consumer_subscriptions` (migration `000003`); take a backup first, as in "Postgres backup".
+
+## Connect GitLab group `vtc/nt`
+
+The hub accepts GitLab projects `vtc/nt/**` (`sources[gitlab].repos` in `deploy/k8s/config/config.yaml`; a merge to `master` reloads it). Then send the group events to the hub:
+
+1. Try a group webhook on the group (id 343) with merge request, pipeline and note events, to `https://vtc.taildae6a9.ts.net:8443/git-event-hub/hooks/gitlab` and the secret token `GITLAB_WEBHOOK_TOKEN`. Group webhooks need a GitLab Premium license. If GitLab refuses, use the script below.
+2. `scripts/gitlab-project-hooks.py` creates or updates one project hook for each project of the group, subgroups included. Push events are off, because the hub drops them. It reads the GitLab token and the secret from environment variables (`GITLAB_ADMIN_TOKEN` and `GITLAB_WEBHOOK_TOKEN` by default) and never prints them. Run it through `omb secrets run`. A dry run is the default and writes nothing:
+
+   ```sh
+   omb secrets run -- python3 scripts/gitlab-project-hooks.py \
+     --gitlab-url <GitLab base URL> --group vtc/nt \
+     --hook-url https://vtc.taildae6a9.ts.net:8443/git-event-hub/hooks/gitlab
+   ```
+
+   Read the plan, then add `--apply`. A second run changes nothing. Run it again when a new repository appears in the group. GitLab does not return the secret of a hook, so use `--rotate-secret` to write a new secret on existing hooks.
+3. Check with a GitLab test delivery: the hub answers `202`.
+
+Test the script: `python3 -m unittest scripts/test_gitlab_project_hooks.py`.
+
+Rollback: delete the hooks in GitLab (the script has no delete), and remove the `repos` entry from the config.
 
 ## Cutover from Komodo (one time)
 

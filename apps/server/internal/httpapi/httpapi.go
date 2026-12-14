@@ -1,6 +1,6 @@
 // Package httpapi is the HTTP face of the hub: Echo routes generated from
-// api/openapi.yaml, the bearer check of the read endpoints, and the request
-// log.
+// api/openapi.yaml, the bearer checks (read token for the read endpoints,
+// admin token for the subscription endpoints), and the request log.
 package httpapi
 
 import (
@@ -46,22 +46,32 @@ func New(h *hub.Hub, cfg *config.Store, getenv func(string) string, log *zap.Log
 	e.HTTPErrorHandler = errorHandler
 	e.Use(middleware.Recover())
 	e.Use(s.requestLog)
-	api.RegisterHandlers(&guardedRouter{e: e, guard: s.bearer}, s)
+	api.RegisterHandlers(&guardedRouter{e: e, read: s.bearer, admin: s.adminBearer}, s)
 	return e
 }
 
-// guardedRouter adds the bearer check to the read endpoints while the
-// generated code registers its routes.
+// guardedRouter adds the bearer checks while the generated code registers its
+// routes: the admin check on the subscription endpoints, the read check on
+// every other /api/* route and on /metrics.
 type guardedRouter struct {
 	e     *echo.Echo
-	guard echo.MiddlewareFunc
+	read  echo.MiddlewareFunc
+	admin echo.MiddlewareFunc
+}
+
+// isAdminPath tells the routes that change who receives events.
+func isAdminPath(path string) bool {
+	return path == "/api/admin/check" || strings.HasPrefix(path, "/api/subscriptions/")
 }
 
 func needsToken(path string) bool { return path == "/metrics" || strings.HasPrefix(path, "/api/") }
 
 func (g *guardedRouter) add(method, path string, h echo.HandlerFunc, m []echo.MiddlewareFunc) *echo.Route {
-	if needsToken(path) {
-		m = append([]echo.MiddlewareFunc{g.guard}, m...)
+	switch {
+	case isAdminPath(path):
+		m = append([]echo.MiddlewareFunc{g.admin}, m...)
+	case needsToken(path):
+		m = append([]echo.MiddlewareFunc{g.read}, m...)
 	}
 	return g.e.Add(method, path, h, m...)
 }
@@ -105,6 +115,31 @@ func (s *Server) bearer(next echo.HandlerFunc) echo.HandlerFunc {
 			return c.JSON(http.StatusUnauthorized, api.Error{Error: "missing or wrong bearer token"})
 		}
 		return next(c)
+	}
+}
+
+// adminBearer guards the subscription endpoints. It fails closed: while the
+// admin variable is empty every request gets 503, so a missing secret never
+// opens them. The read token is a valid login for the read endpoints only,
+// so it gets 403 here.
+func (s *Server) adminBearer(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		apiCfg := s.cfg.Current().API
+		want := s.getenv(apiCfg.AdminTokenEnv)
+		if want == "" {
+			return c.JSON(http.StatusServiceUnavailable, api.Error{Error: "admin token is not configured"})
+		}
+		got, ok := strings.CutPrefix(c.Request().Header.Get(echo.HeaderAuthorization), "Bearer ")
+		switch {
+		case !ok || got == "":
+			return c.JSON(http.StatusUnauthorized, api.Error{Error: "missing or wrong bearer token"})
+		case equal(got, want):
+			return next(c)
+		}
+		if read := s.getenv(apiCfg.TokenEnv); read != "" && equal(got, read) {
+			return c.JSON(http.StatusForbidden, api.Error{Error: "the read token cannot change subscriptions"})
+		}
+		return c.JSON(http.StatusUnauthorized, api.Error{Error: "missing or wrong bearer token"})
 	}
 }
 

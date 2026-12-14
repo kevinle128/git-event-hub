@@ -88,6 +88,20 @@ func New(spec sink.Spec) (sink.EventSink, error) {
 	return out, nil
 }
 
+// NewHMAC builds a single-mode adapter that posts to url and signs each body
+// with secret in the header X-Signature-256. The hub uses it for consumer
+// subscriptions, whose url and secret come from the API and not from an
+// environment variable.
+func NewHMAC(url, secret string) (sink.EventSink, error) {
+	if err := sink.ValidateURL(url); err != nil {
+		return nil, err
+	}
+	if secret == "" {
+		return nil, errors.New("the secret is empty")
+	}
+	return &Sink{url: url, auth: "hmac", header: "X-Signature-256", secret: []byte(secret)}, nil
+}
+
 func (s *Sink) headers(body []byte) http.Header {
 	h := http.Header{}
 	switch s.auth {
