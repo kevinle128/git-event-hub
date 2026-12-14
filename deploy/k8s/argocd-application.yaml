@@ -1,0 +1,25 @@
+# Applied by hand once, on the management cluster (the Rancher host), and only at the end of the
+# cutover: kubectl apply -f argocd-application.yaml
+# With self-heal on, applying it starts the hub at once. Needs an Argo CD repo credential only if
+# the GitHub repo is private.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: git-event-hub
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/kevinle128/git-event-hub.git
+    targetRevision: master
+    path: deploy/k8s
+  destination:
+    # common-dev (Argo CD cluster secret argocd/cluster-common-dev)
+    server: https://100.88.18.71:6443
+    namespace: git-event-hub
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

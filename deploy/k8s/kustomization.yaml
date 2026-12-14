@@ -1,0 +1,25 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: git-event-hub
+
+resources:
+  - postgres.yaml
+  - hub.yaml
+  - backup.yaml
+
+# The hub polls its config file every 2 s, and the kubelet updates a ConfigMap that is mounted as
+# a directory in place. So the name stays fixed (no content hash): a config change in Git reloads
+# the running hub and does not restart the pod.
+configMapGenerator:
+  - name: git-event-hub-config
+    files:
+      - config.yaml=config/config.yaml
+
+generatorOptions:
+  disableNameSuffixHash: true
+
+# CI rewrites newTag (the short commit of the build). Keep the value quoted: an unquoted
+# all-digit sha would be read as a number. 0000000 is the tag before the first build.
+images:
+  - name: ghcr.io/kevinle128/git-event-hub
+    newTag: "0000000"

@@ -40,8 +40,9 @@ git-event-hub/
 │   │   ├── config/           # example.yaml
 │   │   └── testdata/         # GitHub and GitLab webhook fixtures
 │   └── web/                  # React shell (later)
-├── deploy/komodo/            # Komodo stack: compose, production config, deploy script
-├── docs/deploy.md            # operator runbook for the Komodo deploy
+├── deploy/k8s/               # K3s manifests (kustomize), production config, check.sh, Argo CD app
+├── deploy/komodo/            # old Komodo stack, kept for the rollback window
+├── docs/deploy.md            # operator runbook for the K3s deploy
 ├── docker-compose.yml        # hub + Postgres 16
 └── .github/workflows/        # ci.yml and deploy.yml
 ```

@@ -1,0 +1,91 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hub
+  labels:
+    app: hub
+spec:
+  # Run one hub only: the dispatchers send each event twice when two pods run. Recreate also
+  # frees the hostPort before the new pod starts.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: hub
+  template:
+    metadata:
+      labels:
+        app: hub
+    spec:
+      enableServiceLinks: false
+      securityContext:
+        # The image runs as user hub (uid 10001).
+        runAsUser: 10001
+        runAsNonRoot: true
+      containers:
+        - name: hub
+          image: ghcr.io/kevinle128/git-event-hub
+          ports:
+            # hostPort does not answer on 127.0.0.1, so it binds to the tailnet address of the
+            # node. Tailscale Funnel (:8443/git-event-hub) forwards to http://100.88.18.71:8099.
+            - { name: http, containerPort: 8080, hostPort: 8099, hostIP: 100.88.18.71 }
+          env:
+            - { name: HUB_CONFIG, value: /etc/git-event-hub/config.yaml }
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: git-event-hub-env, key: DATABASE_URL } }
+            - name: GITHUB_WEBHOOK_SECRET
+              valueFrom: { secretKeyRef: { name: git-event-hub-env, key: GITHUB_WEBHOOK_SECRET } }
+            - name: GITLAB_WEBHOOK_TOKEN
+              valueFrom: { secretKeyRef: { name: git-event-hub-env, key: GITLAB_WEBHOOK_TOKEN } }
+            - name: HUB_API_TOKEN
+              valueFrom: { secretKeyRef: { name: git-event-hub-env, key: HUB_API_TOKEN } }
+            - name: OMB_GITHUB_EVENT_SECRET
+              valueFrom: { secretKeyRef: { name: git-event-hub-env, key: OMB_GITHUB_EVENT_SECRET } }
+            - name: OMB_GITLAB_EVENT_SECRET
+              valueFrom: { secretKeyRef: { name: git-event-hub-env, key: OMB_GITLAB_EVENT_SECRET } }
+          # /healthz stays 200 when a sink is down, so these probes do not restart the hub
+          # because OMB is unreachable.
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            # Mount the directory, not the file (no subPath). The kubelet updates a mounted
+            # ConfigMap in place, and the hub reloads the file within 2 s.
+            - name: config
+              mountPath: /etc/git-event-hub
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: git-event-hub-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hub
+spec:
+  selector:
+    app: hub
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

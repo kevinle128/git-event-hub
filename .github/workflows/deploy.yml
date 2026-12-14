@@ -1,8 +1,9 @@
 name: Build and deploy
 
 # CI on master must succeed before this workflow builds or deploys.
-# The deploy job runs on a self-hosted runner on the VTC dev server, because
-# the Komodo API listens only on that server (localhost:9120).
+# The build job pushes ghcr.io/kevinle128/git-event-hub:<short-sha>. The deploy job commits that
+# tag to deploy/k8s/kustomization.yaml on master, and Argo CD syncs the K3s cluster common-dev
+# from that file. The commit carries [skip ci], so it does not start another run.
 # A pull request cannot start this workflow. workflow_run accepts only a
 # successful push to master of this repository. The jobs then check out that
 # commit, not a fork head.
@@ -29,7 +30,7 @@ permissions:
 
 jobs:
   # Runs on GitHub-hosted runners only. A failed or foreign CI run must not
-  # look like a successful deploy, and must not reach the self-hosted runner.
+  # look like a successful deploy.
   reject:
     name: Stop when CI did not pass
     if: >-
@@ -96,7 +97,7 @@ jobs:
           HUB_API_TOKEN: ci
           OMB_GITHUB_EVENT_SECRET: ci
           OMB_GITLAB_EVENT_SECRET: ci
-        run: go run ./cmd/server -check -config ../../deploy/komodo/config/config.yaml
+        run: go run ./cmd/server -check -config ../../deploy/k8s/config/config.yaml
 
   build:
     name: Build the hub image
@@ -148,19 +149,35 @@ jobs:
           cache-to: type=gha,mode=max,scope=hub
 
   deploy:
-    name: Deploy to Komodo
+    name: Commit image tag
     needs: build
     if: needs.build.result == 'success'
-    runs-on: [self-hosted, git-event-hub-deploy]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
-      KOMODO_URL: http://localhost:9120
-      KOMODO_API_KEY: ${{ secrets.KOMODO_API_KEY }}
-      KOMODO_API_SECRET: ${{ secrets.KOMODO_API_SECRET }}
       REVISION: ${{ needs.build.outputs.revision }}
     steps:
+      # The tag goes to the tip of master, not to the CI commit: Argo CD tracks master.
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.build.outputs.sha }}
-          sparse-checkout: deploy/komodo
-      - name: Deploy the new revision
-        run: python3 deploy/komodo/deploy-revision.py git-event-hub "$REVISION"
+          ref: master
+      - name: Set the image tag in the manifests
+        run: |
+          set -euo pipefail
+          # The image entry is a "name:" line followed by its "newTag:" line.
+          sed -i -E "/name: ghcr.io\/kevinle128\/git-event-hub\$/{n;s/^( *newTag: ).*/\1\"${REVISION}\"/}" deploy/k8s/kustomization.yaml
+          grep -A1 'name: ghcr.io/kevinle128/git-event-hub$' deploy/k8s/kustomization.yaml | grep -q "newTag: \"${REVISION}\""
+          if git diff --quiet; then
+            echo "tag ${REVISION} is already in the manifests"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore(deploy): set image tag to ${REVISION} [skip ci]"
+          for _ in 1 2 3; do
+            git push origin HEAD:master && exit 0
+            git pull --rebase origin master
+          done
+          echo "could not push the tag commit" >&2
+          exit 1
