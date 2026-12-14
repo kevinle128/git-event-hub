@@ -29,7 +29,8 @@ The Secret `git-event-hub-env` is created by hand from the OMB Vault. Git holds 
 | `POSTGRES_PASSWORD` | postgres, backup |
 | `GITHUB_WEBHOOK_SECRET` | hub |
 | `GITLAB_WEBHOOK_TOKEN` | hub |
-| `HUB_API_TOKEN` | hub (bearer of `/api/*` and `/metrics`) |
+| `HUB_API_TOKEN` | hub (bearer of `GET /api/events`, `GET /api/deliveries` and `/metrics`) |
+| `HUB_ADMIN_TOKEN` | hub (bearer of the subscription API `/api/subscriptions/*` and `/api/admin/check`; while it is empty the API answers 503) |
 | `OMB_GITHUB_EVENT_SECRET` | hub (HMAC for the OMB connector `github-event`) |
 | `OMB_GITLAB_EVENT_SECRET` | hub (HMAC for the OMB connector `gitlab-event`) |
 

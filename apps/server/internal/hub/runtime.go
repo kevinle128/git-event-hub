@@ -7,7 +7,9 @@ import (
 	"git-event-hub/internal/glob"
 	"git-event-hub/internal/route"
 	"git-event-hub/internal/sink"
+	"git-event-hub/internal/sink/webhook"
 	"git-event-hub/internal/source"
+	"git-event-hub/internal/store"
 )
 
 // runtime is everything that is built from one configuration: the sources
@@ -23,7 +25,7 @@ type runtime struct {
 	router *route.Router
 }
 
-func buildRuntime(cfg *config.Config, getenv func(string) string) (*runtime, error) {
+func buildRuntime(cfg *config.Config, getenv func(string) string, consumers []route.Consumer) (*runtime, error) {
 	rt := &runtime{cfg: cfg, sources: map[string]source.WebhookSource{}, disabled: map[string]bool{}, scopes: map[string]glob.Set{}}
 	for _, sc := range cfg.Sources {
 		if !sc.On() {
@@ -43,7 +45,7 @@ func buildRuntime(cfg *config.Config, getenv func(string) string) (*runtime, err
 			rt.scopes[sc.Name] = scope
 		}
 	}
-	r, err := route.New(cfg)
+	r, err := route.New(cfg, consumers...)
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
@@ -51,10 +53,19 @@ func buildRuntime(cfg *config.Config, getenv func(string) string) (*runtime, err
 	return rt, nil
 }
 
-// sinkSpec is an enabled sink with its subscriber.
+// sinkSpec is an enabled sink with its queue name. consumer is set for a
+// consumer subscription, whose url and secret come from the API.
 type sinkSpec struct {
-	key string
-	cfg config.Sink
+	key      string
+	cfg      config.Sink
+	consumer *consumerSpec
+}
+
+// consumerSpec is what a running consumer sink was built from. Comparing two
+// of them says whether the sink must be rebuilt.
+type consumerSpec struct {
+	URL    string
+	Secret string
 }
 
 func enabledSinks(cfg *config.Config) []sinkSpec {
@@ -72,7 +83,37 @@ func enabledSinks(cfg *config.Config) []sinkSpec {
 	return out
 }
 
+// consumerSinks returns one sink spec for each consumer subscription. A
+// consumer follows the default delivery policy.
+func consumerSinks(cfg *config.Config, consumers []store.Consumer) []sinkSpec {
+	out := make([]sinkSpec, 0, len(consumers))
+	for _, c := range consumers {
+		out = append(out, sinkSpec{
+			key:      config.ConsumerKey(c.Name),
+			cfg:      config.Sink{Name: c.Name, Type: webhook.Type, Delivery: cfg.Defaults.Delivery},
+			consumer: &consumerSpec{URL: c.URL, Secret: c.Secret},
+		})
+	}
+	return out
+}
+
+// routeConsumers is what the router needs of each consumer subscription.
+func routeConsumers(consumers []store.Consumer) []route.Consumer {
+	out := make([]route.Consumer, 0, len(consumers))
+	for _, c := range consumers {
+		out = append(out, route.Consumer{Name: c.Name, Kinds: c.Kinds, Providers: c.Providers})
+	}
+	return out
+}
+
 func newSink(sp sinkSpec, getenv func(string) string) (sink.EventSink, error) {
+	if sp.consumer != nil {
+		s, err := webhook.NewHMAC(sp.consumer.URL, sp.consumer.Secret)
+		if err != nil {
+			return nil, fmt.Errorf("consumer %s: %w", sp.cfg.Name, err)
+		}
+		return s, nil
+	}
 	s, err := sink.New(sp.cfg.Type, sink.Spec{
 		Name: sp.key, Settings: sp.cfg.Settings, Env: getenv,
 		Providers: sp.cfg.Filter.Providers, BatchSize: sp.cfg.Delivery.BatchSize,
@@ -89,7 +130,7 @@ func newSink(sp sinkSpec, getenv func(string) string) (sink.EventSink, error) {
 // setting stops the load; on a reload the old configuration stays in force.
 func Check(getenv func(string) string) func(*config.Config) error {
 	return func(cfg *config.Config) error {
-		if _, err := buildRuntime(cfg, getenv); err != nil {
+		if _, err := buildRuntime(cfg, getenv, nil); err != nil {
 			return err
 		}
 		for _, sp := range enabledSinks(cfg) {
@@ -111,4 +152,10 @@ func configuredKeys(cfg *config.Config) []string {
 		}
 	}
 	return out
+}
+
+// pruneKeys lists the queues that Prune must keep: every configured sink and
+// every consumer subscription.
+func pruneKeys(rt *runtime) []string {
+	return append(configuredKeys(rt.cfg), rt.router.ConsumerKeys()...)
 }

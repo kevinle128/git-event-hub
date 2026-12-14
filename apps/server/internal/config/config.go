@@ -64,8 +64,13 @@ type Log struct {
 // API protects the read endpoints (/api/*, /metrics). They carry repository
 // names and comment bodies, so they need a bearer token. When the variable
 // that TokenEnv names is empty, the endpoints answer 401 to every request.
+//
+// The subscription endpoints change who receives events, so they need the
+// admin token instead. The read token cannot call them. When the variable
+// that AdminTokenEnv names is empty, they answer 503 to every request.
 type API struct {
-	TokenEnv string `mapstructure:"tokenEnv" validate:"required"`
+	TokenEnv      string `mapstructure:"tokenEnv" validate:"required"`
+	AdminTokenEnv string `mapstructure:"adminTokenEnv" validate:"required"`
 }
 
 // Source is one webhook source. Name is the URL segment: POST /hooks/<name>.
@@ -224,6 +229,15 @@ func (s Sink) On() bool { return s.Enabled == nil || *s.Enabled }
 // Key is the queue name of a sink: "<subscriber>/<sink>".
 func Key(subscriber, sink string) string { return subscriber + "/" + sink }
 
+// ConsumerSubscriber is the subscriber part of every consumer queue name. A
+// configured subscriber may not use it, so a consumer queue never shares a
+// name with a configured sink.
+const ConsumerSubscriber = "consumer"
+
+// ConsumerKey is the queue name of a consumer subscription:
+// "consumer/<consumer>". A consumer name holds no "/".
+func ConsumerKey(consumer string) string { return Key(ConsumerSubscriber, consumer) }
+
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 
 var validate = newValidator()
@@ -283,6 +297,7 @@ func (c *Config) applyDefaults() {
 	setStr(&c.Log.Level, "info")
 	setStr(&c.Log.Format, "json")
 	setStr(&c.API.TokenEnv, "HUB_API_TOKEN")
+	setStr(&c.API.AdminTokenEnv, "HUB_ADMIN_TOKEN")
 	if c.Defaults.CommentAuthors == nil {
 		c.Defaults.CommentAuthors = []string{"*[bot]"}
 	}
@@ -349,6 +364,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("config: subscriber %q is listed twice", s.ID)
 		}
 		subs[s.ID] = true
+		if s.ID == ConsumerSubscriber {
+			return fmt.Errorf("config: subscriber id %q is reserved for consumer subscriptions", s.ID)
+		}
 		if s.On() {
 			for _, p := range prevents.Providers {
 				for _, login := range s.Identities.For(p) {

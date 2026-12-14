@@ -232,7 +232,8 @@ A zero value takes the default. A default cannot be switched off with `0`.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `tokenEnv` | string | `HUB_API_TOKEN` | Variable that holds the bearer token of `/api/*` and `/metrics`. If the variable is empty, these endpoints refuse every request. |
+| `tokenEnv` | string | `HUB_API_TOKEN` | Variable that holds the bearer token of `GET /api/events`, `GET /api/deliveries` and `/metrics`. If the variable is empty, these endpoints refuse every request. |
+| `adminTokenEnv` | string | `HUB_ADMIN_TOKEN` | Variable that holds the admin bearer token of the subscription endpoints (`/api/subscriptions/*`, `/api/admin/check`). If the variable is empty, these endpoints answer `503` to every request. The read token cannot call them, and the admin token cannot call the read endpoints. |
 
 ### `sources`
 
@@ -495,7 +496,7 @@ Public. It carries no repository data. It answers `200` with `status`, `version`
 
 ### Protected endpoints
 
-`GET /metrics`, `GET /api/events` and `GET /api/deliveries` need the header `Authorization: Bearer <value of the variable api.tokenEnv>`. They answer `401` when the header is wrong. They answer `401` to every request when the variable is empty.
+The subscription endpoints use the admin token and are described in the next section. `GET /metrics`, `GET /api/events` and `GET /api/deliveries` need the header `Authorization: Bearer <value of the variable api.tokenEnv>`. They answer `401` when the header is wrong. They answer `401` to every request when the variable is empty.
 
 `GET /metrics` returns counters and gauges in the Prometheus text format. Counters start from zero at each start. Main series: `hub_received_total`, `hub_refused_total`, `hub_deduped_total`, `hub_dropped_total`, `hub_queued_total`, `hub_delivered_total`, `hub_retried_total`, `hub_rejected_total`, `hub_failed_total`, `hub_expired_total`, `hub_config_reloaded_total`, `hub_config_reload_failed_total`, and for each sink `hub_queue_pending`, `hub_queue_oldest_seconds`, `hub_sink_healthy`.
 
@@ -516,6 +517,31 @@ Paging: a page that is full carries `nextBefore`. Send it as `before` to read th
 ```sh
 curl -H "Authorization: Bearer $HUB_API_TOKEN" \
   "http://localhost:8080/api/events?subscriber=kevin&limit=20"
+```
+
+### Consumer subscriptions
+
+A system such as a project tracker can subscribe over HTTP, without a config change or a restart. A consumer receives **every** event of the providers and kinds it chose, whoever opened the pull request, also GitLab merge requests and events with no known author. The person routing stays as it is, and a consumer is added on top of it. The global `defaults.kinds` scope and the bot-only rules for `comment` and `review.finished` events still apply, so a human comment never reaches a consumer.
+
+All four endpoints need `Authorization: Bearer <value of the variable api.adminTokenEnv>`. A wrong or missing token gives `401`, the read token gives `403`, and an empty admin variable gives `503` to every request.
+
+| Endpoint | Meaning |
+|---|---|
+| `PUT /api/subscriptions/{consumer}` | Create or replace the subscription. Body: `url` (absolute http or https URL), `secret`, `kinds` and `providers`. Saving twice is safe. Answers `200` with the subscription and its `id`. |
+| `GET /api/subscriptions/{consumer}` | The current settings. The secret is never returned. `404` when there is none. |
+| `DELETE /api/subscriptions/{consumer}` | Remove the subscription and drop its pending deliveries. `204`, also when it does not exist. |
+| `GET /api/admin/check` | `200` when the admin token is valid. A client calls it to check an admin key before it saves it. |
+
+`{consumer}` is the caller's stable name, 1 to 128 characters of `a-z`, `A-Z`, `0-9`, `.`, `_`, `:` and `-`, for example `plane:vtc.example.ts.net:studio`. A body with an empty `kinds` or `providers` list, an unknown kind or provider, or a bad URL gives `400`: an empty list would read as "all" elsewhere, so a subscription must name what it wants.
+
+Delivery uses the `webhook` sink in single mode: one `POST` for each event, the pr-event v1 JSON as the body, and the header `X-Signature-256: sha256=<hex HMAC-SHA256 of the raw body with the subscription secret>`. Delivery is at-least-once, with the retry, maximum age and queue limits of `defaults.delivery`. The queue of a consumer is named `consumer/<consumer>` in the metrics and in `GET /api/events` targets; the subscriber id `consumer` is reserved. The receiver dedupes by event `id`.
+
+The hub stores the secret in its database, because it must sign each delivery. Keep the database inside the cluster. A change takes effect at once: the router and the dispatchers are rebuilt without a restart, and the subscriptions load from the database at start.
+
+```sh
+curl -X PUT -H "Authorization: Bearer $HUB_ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"url":"http://plane.example/hook","secret":"...","kinds":["opened","merged"],"providers":["gitlab"]}' \
+  "http://localhost:8080/api/subscriptions/plane:demo"
 ```
 
 ### Web UI
@@ -686,7 +712,8 @@ Set these variables in the environment of the hub. Do not write them in the conf
 | `DATABASE_URL` | Postgres URL (`database.urlEnv`). |
 | `GITHUB_WEBHOOK_SECRET` | GitHub App webhook secret. |
 | `GITLAB_WEBHOOK_TOKEN` | GitLab secret token (several tokens: comma-separated). |
-| `HUB_API_TOKEN` | Bearer token of `/api/*` and `/metrics`. If it is empty, these endpoints refuse every request. |
+| `HUB_API_TOKEN` | Bearer token of `GET /api/events`, `GET /api/deliveries` and `/metrics`. If it is empty, these endpoints refuse every request. |
+| `HUB_ADMIN_TOKEN` | Bearer token of the subscription endpoints (`/api/subscriptions/*`, `/api/admin/check`). If it is empty, these endpoints answer `503`. |
 | One variable for each sink | The `secretEnv` of the sink, for example `OMB_KEVIN_GITHUB_SECRET`. The same value must be configured in the consumer so that it can verify the signature. For OMB, save it in the OMB Vault under the secret name of the connector (`GITHUB_EVENT_HUB_SECRET` or `GITLAB_EVENT_HUB_SECRET` by default). |
 
 ### 4. Check

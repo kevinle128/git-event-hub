@@ -33,6 +33,8 @@ const (
 	ghSecret = "gh-secret"
 	glToken  = "gl-token"
 	apiToken = "api-token"
+	// adminToken opens the subscription API; apiToken must not.
+	adminToken = "admin-token"
 )
 
 // fakes holds one fake sink per queue name. The "test" sink type returns
@@ -110,7 +112,7 @@ func newHub(t *testing.T, yaml string) *testHub {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 	require.NoError(t, os.WriteFile(path, []byte(yaml), 0o600))
-	e := &env{m: map[string]string{"T_GH": ghSecret, "T_GL": glToken, "T_API": apiToken}}
+	e := &env{m: map[string]string{"T_GH": ghSecret, "T_GL": glToken, "T_API": apiToken, "HUB_ADMIN_TOKEN": adminToken}}
 	cs, err := config.NewStore(path, hub.Check(e.get), zap.NewNop())
 	require.NoError(t, err)
 	h, err := hub.New(storetest.New(t).Store(), cs, metrics.New(), zap.NewNop(), e.get)
@@ -208,4 +210,32 @@ func (h *testHub) get(path, token string, out any) int {
 		}
 	}
 	return resp.StatusCode
+}
+
+// call sends a JSON request and returns the status and the raw answer.
+func (h *testHub) call(method, path, token string, body any) (int, string) {
+	h.t.Helper()
+	var rd *bytes.Reader
+	switch b := body.(type) {
+	case nil:
+		rd = bytes.NewReader(nil)
+	case string:
+		rd = bytes.NewReader([]byte(b))
+	default:
+		raw, err := json.Marshal(b)
+		require.NoError(h.t, err)
+		rd = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequest(method, h.srv.URL+path, rd)
+	require.NoError(h.t, err)
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(h.t, err)
+	defer func() { _ = resp.Body.Close() }()
+	var buf bytes.Buffer
+	_, _ = buf.ReadFrom(resp.Body)
+	return resp.StatusCode, buf.String()
 }

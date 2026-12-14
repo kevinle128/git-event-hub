@@ -7,6 +7,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"sort"
@@ -34,7 +35,13 @@ type Hub struct {
 
 	rt atomic.Pointer[runtime]
 
+	// consumerMu serializes a change of the consumer subscriptions: the
+	// write, the reload from the database and the rebuild form one step, so
+	// two changes cannot apply their results out of order.
+	consumerMu sync.Mutex
+
 	mu          sync.Mutex
+	consumers   []store.Consumer // guarded by mu
 	dispatchers map[string]*running
 	baseCtx     context.Context
 	cancel      context.CancelFunc
@@ -45,7 +52,7 @@ type Hub struct {
 
 type running struct {
 	d      *dispatch.Dispatcher
-	cfg    config.Sink
+	spec   sinkSpec
 	cancel context.CancelFunc
 	done   chan struct{}
 }
@@ -53,12 +60,16 @@ type running struct {
 // New builds a hub from the current configuration. Call Start to run the
 // dispatchers.
 func New(st *store.Store, cfg *config.Store, m *metrics.Registry, log *zap.Logger, getenv func(string) string) (*Hub, error) {
-	rt, err := buildRuntime(cfg.Current(), getenv)
+	consumers, err := st.LoadConsumers(context.Background())
+	if err != nil {
+		return nil, fmt.Errorf("hub: load consumer subscriptions: %w", err)
+	}
+	rt, err := buildRuntime(cfg.Current(), getenv, routeConsumers(consumers))
 	if err != nil {
 		return nil, err
 	}
 	h := &Hub{
-		store: st, cfg: cfg, metrics: m, log: log, getenv: getenv,
+		store: st, cfg: cfg, metrics: m, log: log, getenv: getenv, consumers: consumers,
 		dispatchers: map[string]*running{}, pollInterval: 2 * time.Second,
 	}
 	h.rt.Store(rt)
@@ -115,7 +126,15 @@ func (h *Hub) Apply(c *config.Config) error { return h.apply(c) }
 // apply swaps in the runtime of c and reconciles the dispatchers. A sink
 // whose entry did not change keeps running.
 func (h *Hub) apply(c *config.Config) error {
-	rt, err := buildRuntime(c, h.getenv)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.applyLocked(c)
+}
+
+// applyLocked is apply for a caller that holds h.mu. The sinks are the
+// configured ones and the consumer subscriptions in h.consumers.
+func (h *Hub) applyLocked(c *config.Config) error {
+	rt, err := buildRuntime(c, h.getenv, routeConsumers(h.consumers))
 	if err != nil {
 		return err
 	}
@@ -123,12 +142,13 @@ func (h *Hub) apply(c *config.Config) error {
 	for _, sp := range enabledSinks(c) {
 		want[sp.key] = sp
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	for _, sp := range consumerSinks(c, h.consumers) {
+		want[sp.key] = sp
+	}
 	// Build every new adapter first, so a bad entry changes nothing.
 	built := map[string]*dispatch.Dispatcher{}
 	for key, sp := range want {
-		if r, ok := h.dispatchers[key]; ok && reflect.DeepEqual(r.cfg, sp.cfg) {
+		if r, ok := h.dispatchers[key]; ok && reflect.DeepEqual(r.spec, sp) {
 			continue
 		}
 		adapter, err := newSink(sp, h.getenv)
@@ -149,10 +169,61 @@ func (h *Hub) apply(c *config.Config) error {
 	}
 	for key, d := range built {
 		ctx, cancel := context.WithCancel(h.baseCtx)
-		r := &running{d: d, cfg: want[key].cfg, cancel: cancel, done: make(chan struct{})}
+		r := &running{d: d, spec: want[key], cancel: cancel, done: make(chan struct{})}
 		h.dispatchers[key] = r
 		go func() { defer close(r.done); d.Run(ctx) }()
 		h.log.Info("sink started", zap.String("sink", key), zap.String("type", want[key].cfg.Type))
+	}
+	return nil
+}
+
+// SaveConsumer stores the subscription (creating or replacing it by name) and
+// rebuilds the router and the dispatchers, so it takes effect at once. The
+// returned value has no secret.
+func (h *Hub) SaveConsumer(ctx context.Context, c store.Consumer) (store.Consumer, error) {
+	h.consumerMu.Lock()
+	defer h.consumerMu.Unlock()
+	saved, err := h.store.UpsertConsumer(ctx, c)
+	if err != nil {
+		return store.Consumer{}, err
+	}
+	if err := h.reloadConsumers(ctx); err != nil {
+		return store.Consumer{}, err
+	}
+	return saved, nil
+}
+
+// DeleteConsumer removes the subscription and its pending deliveries and
+// stops its dispatcher. A missing subscription is not an error.
+func (h *Hub) DeleteConsumer(ctx context.Context, name string) error {
+	h.consumerMu.Lock()
+	defer h.consumerMu.Unlock()
+	if err := h.store.DeleteConsumer(ctx, name); err != nil {
+		return err
+	}
+	return h.reloadConsumers(ctx)
+}
+
+// reloadConsumers reads the subscriptions from the database and rebuilds the
+// runtime with them. The caller holds consumerMu. The write is already
+// committed, so a cancelled request must not leave the runtime stale.
+func (h *Hub) reloadConsumers(ctx context.Context) error {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	consumers, err := h.store.LoadConsumers(rctx)
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	prev := h.consumers
+	h.consumers = consumers
+	if h.baseCtx == nil {
+		return nil // not started: Start builds the dispatchers
+	}
+	if err := h.applyLocked(h.rt.Load().cfg); err != nil {
+		h.consumers = prev
+		return err
 	}
 	return nil
 }
@@ -182,7 +253,7 @@ func (h *Hub) pruneLoop(ctx context.Context) {
 	defer t.Stop()
 	for {
 		rt := h.rt.Load()
-		if err := h.store.Prune(ctx, rt.cfg.Retention, configuredKeys(rt.cfg)); err != nil && ctx.Err() == nil {
+		if err := h.store.Prune(ctx, rt.cfg.Retention, pruneKeys(rt)); err != nil && ctx.Err() == nil {
 			h.log.Error("prune failed", zap.Error(err))
 		}
 		select {
