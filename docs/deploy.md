@@ -37,7 +37,7 @@ Funnel on the VTC dev server uses port 8443. It removes the path prefix, then fo
 | Funnel public URL | `https://vtc.taildae6a9.ts.net:8443/git-event-hub` |
 | Forward to | `http://100.88.18.71:8099` (the `hostPort` of the hub pod on the tailnet address of the node) |
 | GitHub App webhook URL | `https://vtc.taildae6a9.ts.net:8443/git-event-hub/hooks/github` |
-| GitLab group webhook URL | `https://vtc.taildae6a9.ts.net:8443/git-event-hub/hooks/gitlab` |
+| GitLab webhook URL | `https://vtc.taildae6a9.ts.net:8443/git-event-hub/hooks/gitlab` |
 | In cluster | `http://hub.git-event-hub.svc.cluster.local:8080` |
 
 `hostPort` does not answer on `127.0.0.1`, so Funnel must point at the tailnet address. Use `tailscale funnel --bg --https=8443 --set-path=/git-event-hub <target>`, never `tailscale serve` on that port.
@@ -54,8 +54,8 @@ Systems such as Plane subscribe through `PUT /api/subscriptions/{consumer}` with
 
 The hub accepts GitLab projects `vtc/nt/**` (`sources[gitlab].repos` in `deploy/k8s/config/config.yaml`; a merge to `master` reloads it). Then send the group events to the hub:
 
-1. Group webhook on the group (id 343, GitLab `git.oceanlabs.dev`). GitLab 18.10 without a license accepts it (verified on 2026-12-15: hook id 369). It sends merge request, pipeline and note events, not push events, to `https://vtc.taildae6a9.ts.net:8443/git-event-hub/hooks/gitlab` with the secret token `GITLAB_WEBHOOK_TOKEN` (the same value in the OMB Vault and in the Secret `git-event-hub-env`). A new project of the group needs no extra step. Do not also run the script below on the same group: each event would arrive twice.
-2. Fallback only, if GitLab refuses group hooks: `scripts/gitlab-project-hooks.py` creates or updates one project hook for each project of the group, subgroups included. Push events are off, because the hub drops them. It reads the GitLab token and the secret from environment variables (`GITLAB_ADMIN_TOKEN` and `GITLAB_WEBHOOK_TOKEN` by default) and never prints them. Run it through `omb secrets run`. A dry run is the default and writes nothing:
+1. Do not use a group webhook. GitLab `git.oceanlabs.dev` has no Premium license. It accepts a group webhook and its test button returns `201`, but it never sends real events (verified on 2026-12-15: group hook 369 got only the test delivery, no event for a real merge request, so it was removed).
+2. Project hooks: `scripts/gitlab-project-hooks.py` creates or updates one project hook for each project of the group, subgroups included. Push events are off, because the hub drops them. It reads the GitLab token and the secret from environment variables (`GITLAB_ADMIN_TOKEN` and `GITLAB_WEBHOOK_TOKEN` by default) and never prints them. Run it through `omb secrets run`. A dry run is the default and writes nothing:
 
    ```sh
    omb secrets run -- python3 scripts/gitlab-project-hooks.py \
@@ -63,8 +63,8 @@ The hub accepts GitLab projects `vtc/nt/**` (`sources[gitlab].repos` in `deploy/
      --hook-url https://vtc.taildae6a9.ts.net:8443/git-event-hub/hooks/gitlab
    ```
 
-   Read the plan, then add `--apply`. A second run changes nothing. Run it again when a new repository appears in the group. GitLab does not return the secret of a hook, so use `--rotate-secret` to write a new secret on existing hooks.
-3. Check: `POST /groups/343/hooks/<id>/test/merge_requests_events` returns `201`. A request to the hook URL with a wrong token gets `401`, and with the right token it passes the check (a body that is not a GitLab payload gets `400`).
+   Read the plan, then add `--apply`. A second run changes nothing. Run it again when a new repository appears in the group; a new project has no hook until then. The hooks send merge request, pipeline and note events to `https://vtc.taildae6a9.ts.net:8443/git-event-hub/hooks/gitlab` with the secret token `GITLAB_WEBHOOK_TOKEN` (the same value in the OMB Vault and in the Secret `git-event-hub-env`). Applied on 2026-12-15 to the 8 projects of `vtc/nt`. GitLab does not return the secret of a hook, so use `--rotate-secret` to write a new secret on existing hooks.
+3. Check: a real merge request event shows in the hook's recent events (Settings → Webhooks → Edit) with `202`, and the hub log has a `webhook accepted` line with `"source":"gitlab"`. A test button result alone does not prove delivery. A request to the hook URL with a wrong token gets `401`, and with the right token it passes the check (a body that is not a GitLab payload gets `400`).
 
 ### Custom issue tracker
 
@@ -99,7 +99,7 @@ The CronJob `postgres-backup` writes a daily dump (`pg_dump -Fc`) to the PVC `hu
 ## Steps that need a human
 
 - Create the GitHub App, install it, and store the webhook secret in the OMB Vault.
-- Create the GitLab group webhook and store the token in the OMB Vault.
+- Run `scripts/gitlab-project-hooks.py --apply` for the GitLab group and store the token in the OMB Vault.
 - Create the Secret `git-event-hub-env` from the Vault values.
 - Apply the Argo CD Application (cutover step 6).
 - Create or repoint the Funnel route.
