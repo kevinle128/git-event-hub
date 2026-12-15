@@ -68,7 +68,7 @@ The hub accepts GitLab projects `vtc/nt/**` (`sources[gitlab].repos` in `deploy/
 
 ### Custom issue tracker
 
-`PUT /groups/343/integrations/custom-issue-tracker` sets the tracker with project URL `https://vtc.taildae6a9.ts.net:8131/game-mobile-studio/`, issues URL `.../browse/NT-:id/` and the project URL as new issue URL. The group also has an active Jira integration that every project inherits, and GitLab renders `NT-42` through Jira (`oceanlabs-team.atlassian.net`), so the Custom issue tracker has no effect until the Jira integration of the group is turned off. That is a decision of the owner.
+`PUT /groups/343/integrations/custom-issue-tracker` sets the tracker with project URL `https://vtc.taildae6a9.ts.net:8131/game-mobile-studio/`, issues URL `.../browse/NT-:id/` and the project URL as new issue URL. The group had an active Jira integration that every project inherited, and GitLab rendered `NT-42` through Jira (`oceanlabs-team.atlassian.net`). On 2026-12-15 the owner turned Jira off for `vtc/nt`: `DELETE /groups/343/integrations/jira` and `DELETE /projects/<id>/integrations/jira` for each of the 8 projects (the group change did not reach the project copies). GitLab replaces `:id` with the number only, so the URL keeps the `NT-` prefix. A markdown render of `NT-42` in a project now links to `https://vtc.taildae6a9.ts.net:8131/game-mobile-studio/browse/NT-42/`. A new project of the group inherits the group settings, so check that its Jira stays off.
 
 Test the script: `python3 -m unittest scripts/test_gitlab_project_hooks.py`.
 
