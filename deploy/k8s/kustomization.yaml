@@ -6,6 +6,7 @@ resources:
   - postgres.yaml
   - hub.yaml
   - backup.yaml
+  - hook-sync.yaml
 
 # The hub polls its config file every 2 s, and the kubelet updates a ConfigMap that is mounted as
 # a directory in place. So the name stays fixed (no content hash): a config change in Git reloads
@@ -18,8 +19,10 @@ configMapGenerator:
 generatorOptions:
   disableNameSuffixHash: true
 
-# CI rewrites newTag (the short commit of the build). Keep the value quoted: an unquoted
+# CI rewrites newTag (the short commit of the build) for both images. Keep the value quoted: an unquoted
 # all-digit sha would be read as a number. 0000000 is the tag before the first build.
 images:
   - name: ghcr.io/kevinle128/git-event-hub
+    newTag: "b49a7e1"
+  - name: ghcr.io/kevinle128/git-event-hub-hook-sync
     newTag: "b49a7e1"

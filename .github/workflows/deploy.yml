@@ -148,6 +148,21 @@ jobs:
           cache-from: type=gha,scope=hub
           cache-to: type=gha,mode=max,scope=hub
 
+      # The hook-sync CronJob runs scripts/gitlab-project-hooks.py from this image. It gets the
+      # same tag as the hub image, so one tag commit moves both.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/hook-sync/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ghcr.io/kevinle128/git-event-hub-hook-sync:${{ steps.rev.outputs.revision }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.rev.outputs.revision }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=hook-sync
+          cache-to: type=gha,mode=max,scope=hook-sync
+
   deploy:
     name: Commit image tag
     needs: build
@@ -165,9 +180,11 @@ jobs:
       - name: Set the image tag in the manifests
         run: |
           set -euo pipefail
-          # The image entry is a "name:" line followed by its "newTag:" line.
+          # Each image entry is a "name:" line followed by its "newTag:" line.
           sed -i -E "/name: ghcr.io\/kevinle128\/git-event-hub\$/{n;s/^( *newTag: ).*/\1\"${REVISION}\"/}" deploy/k8s/kustomization.yaml
           grep -A1 'name: ghcr.io/kevinle128/git-event-hub$' deploy/k8s/kustomization.yaml | grep -q "newTag: \"${REVISION}\""
+          sed -i -E "/name: ghcr.io\/kevinle128\/git-event-hub-hook-sync\$/{n;s/^( *newTag: ).*/\1\"${REVISION}\"/}" deploy/k8s/kustomization.yaml
+          grep -A1 'name: ghcr.io/kevinle128/git-event-hub-hook-sync$' deploy/k8s/kustomization.yaml | grep -q "newTag: \"${REVISION}\""
           if git diff --quiet; then
             echo "tag ${REVISION} is already in the manifests"
             exit 0
