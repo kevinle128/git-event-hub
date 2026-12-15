@@ -54,6 +54,13 @@ expect "Postgres sets PGDATA below the volume mount" \
 expect "Service postgres exposes port 5432" \
   "select(.kind == \"Service\" and .metadata.name == \"postgres\") | .spec.ports[0].port == 5432"
 expect "backup CronJob exists" "select(.kind == \"CronJob\" and .metadata.name == \"postgres-backup\") | .spec.schedule != \"\""
+hs='select(.kind == "CronJob" and .metadata.name == "gitlab-hook-sync")'
+expect "hook sync runs every 2 hours without overlap" \
+  "$hs | (.spec.schedule == \"0 */2 * * *\" and .spec.concurrencyPolicy == \"Forbid\")"
+expect "hook sync image is git-event-hub-hook-sync with a 7-character tag" \
+  "$hs | .spec.jobTemplate.spec.template.spec.containers[0].image | test(\"^ghcr.io/kevinle128/git-event-hub-hook-sync:[0-9a-f]{7}\$\")"
+expect "hook sync reads both tokens from the Secret git-event-hub-env and never rotates the secret" \
+  "$hs | .spec.jobTemplate.spec.template.spec.containers[0] | ((.env | map(select(.valueFrom.secretKeyRef.name == \"git-event-hub-env\" and (.name == \"GITLAB_ADMIN_TOKEN\" or .name == \"GITLAB_WEBHOOK_TOKEN\") and .valueFrom.secretKeyRef.key == .name)) | length == 2) and (.args | contains([\"--apply\"]) and (map(select(. == \"--rotate-secret\")) | length == 0)))"
 expect "every resource is in namespace git-event-hub" "select(.kind != \"Namespace\") | .metadata.namespace == \"git-event-hub\""
 if grep -q '^kind: Secret$' "$out"; then echo "FAIL: a Secret is rendered (values are created by hand)" >&2; fail=1; else echo "ok:   no Secret is rendered"; fi
 

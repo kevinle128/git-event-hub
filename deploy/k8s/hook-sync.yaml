@@ -1,0 +1,54 @@
+# Puts the hub webhook on every project of the GitLab group vtc/nt every 2 hours.
+# GitLab git.oceanlabs.dev has no Premium license, so a group webhook sends no real events and
+# each project needs its own hook. The script creates a missing hook and repairs a changed one,
+# and it changes nothing when every hook matches. It never rotates the hook secret.
+# Run it now: kubectl -n git-event-hub create job --from=cronjob/gitlab-hook-sync gitlab-hook-sync-manual
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: gitlab-hook-sync
+spec:
+  schedule: "0 */2 * * *"
+  timeZone: Asia/Ho_Chi_Minh
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # One retry covers a short GitLab or network error; the next run is 2 hours away anyway.
+      backoffLimit: 1
+      activeDeadlineSeconds: 600
+      ttlSecondsAfterFinished: 604800
+      template:
+        spec:
+          enableServiceLinks: false
+          restartPolicy: Never
+          securityContext:
+            runAsUser: 10001
+            runAsNonRoot: true
+          containers:
+            - name: sync
+              # Same tag as the hub image: the CI deploy job rewrites both in kustomization.yaml.
+              image: ghcr.io/kevinle128/git-event-hub-hook-sync
+              # The script exits non-zero on any GitLab error, so a failed run shows as a failed Job.
+              args:
+                - --gitlab-url=https://git.oceanlabs.dev
+                - --group=vtc/nt
+                - --hook-url=https://vtc.taildae6a9.ts.net:8443/git-event-hub/hooks/gitlab
+                - --apply
+              env:
+                - name: GITLAB_ADMIN_TOKEN
+                  valueFrom: { secretKeyRef: { name: git-event-hub-env, key: GITLAB_ADMIN_TOKEN } }
+                - name: GITLAB_WEBHOOK_TOKEN
+                  valueFrom: { secretKeyRef: { name: git-event-hub-env, key: GITLAB_WEBHOOK_TOKEN } }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests:
+                  cpu: 20m
+                  memory: 32Mi
+                limits:
+                  memory: 128Mi

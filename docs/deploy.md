@@ -11,7 +11,7 @@ Do not run `kubectl apply` on a live object that Argo CD owns, and do not `kubec
 1. A push to `master` starts CI (`.github/workflows/ci.yml`). A deploy starts only after that CI run finishes with success. A failed CI run does not deploy. A pull request does not deploy.
 2. GitHub then starts `.github/workflows/deploy.yml` from the default branch. The jobs check out the commit that CI tested (`head_sha`). They accept that commit only when it is a push to `master` in this repository. The workflow checks `deploy/k8s/config/config.yaml` again, then builds.
 3. Set a branch protection rule on `master` that requires the CI workflow. That rule is a GitHub setting. A person creates it. This repository does not set it. The rule must let `github-actions[bot]` push the tag commit to `master` (step 5).
-4. The build job builds `apps/server/Dockerfile` for `linux/amd64` and pushes `ghcr.io/kevinle128/git-event-hub:<short-sha>`. The tag is the first 7 characters of the commit. The workflow does not push `latest`.
+4. The build job builds `apps/server/Dockerfile` for `linux/amd64` and pushes `ghcr.io/kevinle128/git-event-hub:<short-sha>`. It also builds `deploy/hook-sync/Dockerfile` (the script image of the CronJob `gitlab-hook-sync`) with the same tag. The tag is the first 7 characters of the commit. The workflow does not push `latest`.
 5. The deploy job checks out the tip of `master`, sets `newTag` in `deploy/k8s/kustomization.yaml` and pushes the commit `chore(deploy): set image tag to <sha> [skip ci]`. The `[skip ci]` marker stops another run.
 6. Argo CD polls about every 3 minutes, applies the change and rolls the pod (`Recreate`). The migrations run at start.
 7. Run the workflow by hand (`workflow_dispatch`) for a commit that CI already passed, or for a rollback: `gh workflow run deploy.yml --repo kevinle128/git-event-hub -f ref=<sha>`. A manual run checks the config first and does not wait for a new CI run.
@@ -63,8 +63,17 @@ The hub accepts GitLab projects `vtc/nt/**` (`sources[gitlab].repos` in `deploy/
      --hook-url https://vtc.taildae6a9.ts.net:8443/git-event-hub/hooks/gitlab
    ```
 
-   Read the plan, then add `--apply`. A second run changes nothing. Run it again when a new repository appears in the group; a new project has no hook until then. The hooks send merge request, pipeline and note events to `https://vtc.taildae6a9.ts.net:8443/git-event-hub/hooks/gitlab` with the secret token `GITLAB_WEBHOOK_TOKEN` (the same value in the OMB Vault and in the Secret `git-event-hub-env`). Applied on 2026-12-15 to the 8 projects of `vtc/nt`. GitLab does not return the secret of a hook, so use `--rotate-secret` to write a new secret on existing hooks.
+   Read the plan, then add `--apply`. A second run changes nothing. A CronJob runs it again every 2 hours (see "Automatic re-run" below), so a new repository gets its hook without a person. The hooks send merge request, pipeline and note events to `https://vtc.taildae6a9.ts.net:8443/git-event-hub/hooks/gitlab` with the secret token `GITLAB_WEBHOOK_TOKEN` (the same value in the OMB Vault and in the Secret `git-event-hub-env`). Applied on 2026-12-15 to the 8 projects of `vtc/nt`. GitLab does not return the secret of a hook, so use `--rotate-secret` to write a new secret on existing hooks.
 3. Check: a real merge request event shows in the hook's recent events (Settings → Webhooks → Edit) with `202`, and the hub log has a `webhook accepted` line with `"source":"gitlab"`. A test button result alone does not prove delivery. A request to the hook URL with a wrong token gets `401`, and with the right token it passes the check (a body that is not a GitLab payload gets `400`).
+
+### Automatic re-run
+
+The CronJob `gitlab-hook-sync` (`deploy/k8s/hook-sync.yaml`) runs the script with `--apply` at minute 0 of every second hour (Asia/Ho_Chi_Minh). It creates a missing hook, puts back a hook that someone changed, and changes nothing when all hooks match. It never passes `--rotate-secret`. It reads `GITLAB_ADMIN_TOKEN` and `GITLAB_WEBHOOK_TOKEN` from the Secret `git-event-hub-env`.
+
+- Before the first run, add the key `GITLAB_ADMIN_TOKEN` to the Secret `git-event-hub-env` from the OMB Vault (the same way as the other keys; see "Secret"). Without it the Job fails with `CreateContainerConfigError`.
+- The image is `ghcr.io/kevinle128/git-event-hub-hook-sync:<short-sha>`. The deploy workflow builds it from `deploy/hook-sync/Dockerfile` together with the hub image and gives it the same tag. The script has one copy, in `scripts/`. Argo CD cannot read a file outside `deploy/k8s` into a ConfigMap, so the image carries the script. The GHCR package must be public, like the hub package.
+- Run it now: `kubectl -n git-event-hub create job --from=cronjob/gitlab-hook-sync gitlab-hook-sync-manual`. Read the result with `kubectl -n git-event-hub logs job/gitlab-hook-sync-manual`; the last line is `<n> change(s) of <m> project(s) (applied)`. Delete the manual Job afterwards. It is not owned by Argo CD, and a Job removes itself after 7 days.
+- A failed run (GitLab error, token rejected, network error) exits non-zero, so `kubectl -n git-event-hub get jobs` shows it as failed. The last 3 failed Jobs stay.
 
 ### Custom issue tracker
 

@@ -68,6 +68,9 @@ jobs:
         run: python3 -m unittest scripts/test_gitlab_project_hooks.py
       - name: Docker image builds
         run: docker build -t git-event-hub:ci .
+      - name: Hook sync image builds
+        working-directory: .
+        run: docker build -f deploy/hook-sync/Dockerfile -t git-event-hub-hook-sync:ci .
 
   web:
     name: Web (type check and build)

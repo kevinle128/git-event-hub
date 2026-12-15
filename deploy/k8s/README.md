@@ -9,6 +9,7 @@ The operator runbook of this repository is `docs/deploy.md`.
 | `hub` (Deployment, 1 replica, `Recreate`) | 8080 in the pod; host port 8099 on the tailnet address `100.88.18.71` | `hub:8080`, in cluster `http://hub.git-event-hub.svc.cluster.local:8080` | none |
 | `postgres` (StatefulSet, `postgres:16-alpine`) | 5432 | `postgres:5432` | `data-postgres-0` 5 Gi at `/var/lib/postgresql/data` (`PGDATA` is the subdirectory `pgdata`) |
 | `postgres-backup` (CronJob, 03:00 Asia/Ho_Chi_Minh) | none | none | `hub-backups` 2 Gi, the newest 7 dumps stay |
+| `gitlab-hook-sync` (CronJob, every 2 hours, Asia/Ho_Chi_Minh) | none | none | none |
 
 Files:
 
@@ -28,7 +29,8 @@ The Secret `git-event-hub-env` is created by hand from the OMB Vault. Git holds 
 | `DATABASE_URL` | hub (`postgres://postgres:<password>@postgres:5432/git-event-hub?sslmode=disable`) |
 | `POSTGRES_PASSWORD` | postgres, backup |
 | `GITHUB_WEBHOOK_SECRET` | hub |
-| `GITLAB_WEBHOOK_TOKEN` | hub |
+| `GITLAB_WEBHOOK_TOKEN` | hub, gitlab-hook-sync |
+| `GITLAB_ADMIN_TOKEN` | gitlab-hook-sync (GitLab API token that lists the projects of `vtc/nt` and writes their hooks) |
 | `HUB_API_TOKEN` | hub (bearer of `GET /api/events`, `GET /api/deliveries` and `/metrics`) |
 | `HUB_ADMIN_TOKEN` | hub (bearer of the subscription API `/api/subscriptions/*` and `/api/admin/check`; while it is empty the API answers 503) |
 | `OMB_GITHUB_EVENT_SECRET` | hub (HMAC for the OMB connector `github-event`) |
@@ -40,7 +42,7 @@ Never use `kubectl apply` with a manifest that holds a value, and never print a 
 
 ## Image
 
-The image is `ghcr.io/kevinle128/git-event-hub:<short-sha>`. The node pulls it without a credential, so the GHCR package
+The hub image is `ghcr.io/kevinle128/git-event-hub:<short-sha>`. The CronJob `gitlab-hook-sync` uses `ghcr.io/kevinle128/git-event-hub-hook-sync:<short-sha>` (`deploy/hook-sync/Dockerfile`, Python and `scripts/gitlab-project-hooks.py`), built with the same tag. The node pulls both without a credential, so each GHCR package
 must be public (a package made from a public repository is public by default; check it).
 
 ## Public webhooks
