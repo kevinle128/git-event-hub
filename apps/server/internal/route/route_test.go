@@ -16,8 +16,6 @@ sources:
   - {name: gitlab, secretEnv: GL}
 defaults:
   kinds: [opened, ci.finished, review.finished, comment, merged]
-  commentAuthors: ["*[bot]", "ocr-review-bot"]
-  reviewAuthors: ["ocr-review[bot]", "ocr-review-bot"]
 subscribers:
   - id: kevin
     identities: {github: [kevinle128], gitlab: [kevin.le]}
@@ -88,8 +86,8 @@ func TestRoute(t *testing.T) {
 		{"kind out of scope", ev(prevents.GitHub, "kevinle128/OpenMausBot", "kevinle128", prevents.KindPushed, prevents.PushedData{}), nil, ReasonKind},
 		{"bot comment passes", ev(prevents.GitHub, "kevinle128/OpenMausBot", "kevinle128", prevents.KindComment, bot), []string{"kevin/omb"}, ""},
 		{"gitlab bot user passes", ev(prevents.GitLab, "vtc/3q/cms", "kevin.le", prevents.KindComment, prevents.CommentData{Commenter: "ocr-review-bot"}), []string{"kevin/omb"}, ""},
-		{"human comment is dropped", ev(prevents.GitHub, "kevinle128/OpenMausBot", "kevinle128", prevents.KindComment, prevents.CommentData{Commenter: "mallory"}), nil, ReasonCommentAuthor},
-		{"comment without a commenter is dropped", ev(prevents.GitHub, "kevinle128/OpenMausBot", "kevinle128", prevents.KindComment, prevents.CommentData{}), nil, ReasonCommentAuthor},
+		{"human comment passes", ev(prevents.GitHub, "kevinle128/OpenMausBot", "kevinle128", prevents.KindComment, prevents.CommentData{Commenter: "mallory"}), []string{"kevin/omb"}, ""},
+		{"comment without a commenter passes", ev(prevents.GitHub, "kevinle128/OpenMausBot", "kevinle128", prevents.KindComment, prevents.CommentData{}), []string{"kevin/omb"}, ""},
 		{"disabled subscriber gets nothing", ev(prevents.GitHub, "a/b", "gone-user", prevents.KindOpened, opened), nil, ReasonNoSubscriber},
 	}
 	for _, tt := range tests {
@@ -105,87 +103,30 @@ func TestRoute(t *testing.T) {
 	}
 }
 
-func TestEmptyCommenterIsDroppedWithWildcardAuthors(t *testing.T) {
-	c, err := config.Parse([]byte(team))
-	require.NoError(t, err)
-	// Parse refuses a match-all pattern, so the router gets one directly: a
-	// permissive matcher must still not let a comment without a commenter in.
-	c.Defaults.CommentAuthors = []string{"*"}
-	r, err := New(c)
-	require.NoError(t, err)
-	got, reason := r.Route(ev(prevents.GitHub, "kevinle128/OpenMausBot", "kevinle128", prevents.KindComment, prevents.CommentData{}))
-	assert.Empty(t, got)
-	assert.Equal(t, ReasonCommentAuthor, reason)
-}
-
-func routeWith(t *testing.T, yaml string) *Router {
-	t.Helper()
-	c, err := config.Parse([]byte(yaml))
-	require.NoError(t, err)
-	r, err := New(c)
-	require.NoError(t, err)
-	return r
-}
-
-func TestCommentWithoutAuthorIsDropped(t *testing.T) {
+// The hub is a relay: who wrote a comment or a review block is the business of
+// the consumer, so every commenter reaches a subscriber that chose the kind.
+func TestCommentAndReviewReachTheSubscriberWhoeverWroteThem(t *testing.T) {
 	r := router(t)
-	_, reason := r.Route(ev(prevents.GitHub, "kevinle128/OpenMausBot", "kevinle128", prevents.KindComment, prevents.CommentData{}))
-	assert.Equal(t, ReasonCommentAuthor, reason)
-	_, reason = r.Route(ev(prevents.GitHub, "kevinle128/OpenMausBot", "kevinle128", prevents.KindReviewFinished, prevents.ReviewFinishedData{}))
-	assert.Equal(t, ReasonReviewAuthor, reason)
+	commenters := []string{"mallory", "ocr", "kevinle128-ocr[bot]", ""}
+	for _, c := range commenters {
+		t.Run("comment by "+c, func(t *testing.T) {
+			got, reason := r.Route(ev(prevents.GitHub, "kevinle128/OpenMausBot", "kevinle128", prevents.KindComment, prevents.CommentData{Commenter: c}))
+			assert.Empty(t, reason)
+			assert.Equal(t, []string{"kevin/omb"}, keys(got))
+		})
+		t.Run("review by "+c, func(t *testing.T) {
+			got, reason := r.Route(ev(prevents.GitHub, "kevinle128/OpenMausBot", "kevinle128", prevents.KindReviewFinished, prevents.ReviewFinishedData{Commenter: c}))
+			assert.Empty(t, reason)
+			assert.Equal(t, []string{"kevin/omb"}, keys(got))
+		})
+	}
 }
 
-func TestReviewFinishedNeedsAReviewAuthor(t *testing.T) {
+func TestGitLabCommentByAnyAccountReachesTheAuthor(t *testing.T) {
 	r := router(t)
-	_, reason := r.Route(ev(prevents.GitHub, "kevinle128/OpenMausBot", "kevinle128", prevents.KindReviewFinished, prevents.ReviewFinishedData{Commenter: "github-actions[bot]"}))
-	assert.Equal(t, ReasonReviewAuthor, reason)
-	got, reason := r.Route(ev(prevents.GitHub, "kevinle128/OpenMausBot", "kevinle128", prevents.KindReviewFinished, prevents.ReviewFinishedData{Commenter: "ocr-review[bot]"}))
+	got, reason := r.Route(ev(prevents.GitLab, "vtc/3q/cms", "kevin.le", prevents.KindComment, prevents.CommentData{Commenter: "ocr"}))
 	assert.Empty(t, reason)
 	assert.Equal(t, []string{"kevin/omb"}, keys(got))
-}
-
-func TestReviewFinishedNeedsACommentAuthorToo(t *testing.T) {
-	r := routeWith(t, `
-sources:
-  - {name: github, secretEnv: GH}
-defaults:
-  reviewAuthors: ["ocr-*"]
-subscribers:
-  - id: kevin
-    identities: {github: [kevinle128]}
-    sinks: [{name: omb, type: omb}]
-`)
-	_, reason := r.Route(ev(prevents.GitHub, "kevinle128/OpenMausBot", "kevinle128", prevents.KindReviewFinished, prevents.ReviewFinishedData{Commenter: "ocr-person"}))
-	assert.Equal(t, ReasonCommentAuthor, reason)
-	got, reason := r.Route(ev(prevents.GitHub, "kevinle128/OpenMausBot", "kevinle128", prevents.KindReviewFinished, prevents.ReviewFinishedData{Commenter: "ocr-review[bot]"}))
-	assert.Empty(t, reason)
-	assert.Equal(t, []string{"kevin/omb"}, keys(got))
-}
-
-func TestBotSuffixFromAPersonIsNotACommentAuthor(t *testing.T) {
-	r := routeWith(t, `
-sources:
-  - {name: github, secretEnv: GH}
-subscribers:
-  - id: kevin
-    identities: {github: [kevinle128]}
-    sinks: [{name: omb, type: omb}]
-`)
-	_, reason := r.Route(ev(prevents.GitHub, "kevinle128/OpenMausBot", "kevinle128", prevents.KindComment, prevents.CommentData{Commenter: "mallory-bot"}))
-	assert.Equal(t, ReasonCommentAuthor, reason)
-}
-
-func TestReviewFinishedIsDroppedWithoutReviewAuthors(t *testing.T) {
-	r := routeWith(t, `
-sources:
-  - {name: github, secretEnv: GH}
-subscribers:
-  - id: kevin
-    identities: {github: [kevinle128]}
-    sinks: [{name: omb, type: omb}]
-`)
-	_, reason := r.Route(ev(prevents.GitHub, "kevinle128/OpenMausBot", "kevinle128", prevents.KindReviewFinished, prevents.ReviewFinishedData{Commenter: "ocr-review[bot]"}))
-	assert.Equal(t, ReasonReviewAuthor, reason)
 }
 
 func TestKeysListsEnabledSinks(t *testing.T) {

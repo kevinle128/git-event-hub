@@ -41,9 +41,6 @@ sources:
 
 defaults:
   kinds: [opened, pushed, ci.finished, review.finished, comment, conflict, merged, closed]
-  # Confirm these accounts with the owner before the first real webhook.
-  commentAuthors: ["*[bot]", "ocr-review-bot"]
-  reviewAuthors: ["kevinle128-ocr[bot]", "ocr-review-bot"]
   delivery:
     batchSize: 20
     timeout: 10s

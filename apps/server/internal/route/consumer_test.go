@@ -37,7 +37,7 @@ func TestConsumerReceivesEveryEventOfItsProvidersAndKinds(t *testing.T) {
 		{"a kind the consumer did not choose", ev(prevents.GitLab, "vtc/nt/game", "someone.else", prevents.KindCIFinished, prevents.CIFinishedData{}), nil, ReasonNoSubscriber},
 		{"a provider the consumer did not choose", ev(prevents.GitHub, "vtc/nt/game", "stranger", prevents.KindOpened, opened), nil, ReasonNoSubscriber},
 		{"a bot comment is delivered", ev(prevents.GitLab, "vtc/nt/game", "someone.else", prevents.KindComment, bot), []string{"consumer/plane:vtc:studio"}, ""},
-		{"a human comment is still dropped", ev(prevents.GitLab, "vtc/nt/game", "someone.else", prevents.KindComment, prevents.CommentData{Commenter: "mallory"}), nil, ReasonCommentAuthor},
+		{"a human comment is delivered", ev(prevents.GitLab, "vtc/nt/game", "someone.else", prevents.KindComment, prevents.CommentData{Commenter: "mallory"}), []string{"consumer/plane:vtc:studio"}, ""},
 		{"the global kind scope still applies", ev(prevents.GitLab, "vtc/nt/game", "someone.else", prevents.KindPushed, prevents.PushedData{}), nil, ReasonKind},
 	}
 	for _, tt := range tests {
