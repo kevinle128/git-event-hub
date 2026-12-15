@@ -54,8 +54,8 @@ Systems such as Plane subscribe through `PUT /api/subscriptions/{consumer}` with
 
 The hub accepts GitLab projects `vtc/nt/**` (`sources[gitlab].repos` in `deploy/k8s/config/config.yaml`; a merge to `master` reloads it). Then send the group events to the hub:
 
-1. Try a group webhook on the group (id 343) with merge request, pipeline and note events, to `https://vtc.taildae6a9.ts.net:8443/git-event-hub/hooks/gitlab` and the secret token `GITLAB_WEBHOOK_TOKEN`. Group webhooks need a GitLab Premium license. If GitLab refuses, use the script below.
-2. `scripts/gitlab-project-hooks.py` creates or updates one project hook for each project of the group, subgroups included. Push events are off, because the hub drops them. It reads the GitLab token and the secret from environment variables (`GITLAB_ADMIN_TOKEN` and `GITLAB_WEBHOOK_TOKEN` by default) and never prints them. Run it through `omb secrets run`. A dry run is the default and writes nothing:
+1. Group webhook on the group (id 343, GitLab `git.oceanlabs.dev`). GitLab 18.10 without a license accepts it (verified on 2026-12-15: hook id 369). It sends merge request, pipeline and note events, not push events, to `https://vtc.taildae6a9.ts.net:8443/git-event-hub/hooks/gitlab` with the secret token `GITLAB_WEBHOOK_TOKEN` (the same value in the OMB Vault and in the Secret `git-event-hub-env`). A new project of the group needs no extra step. Do not also run the script below on the same group: each event would arrive twice.
+2. Fallback only, if GitLab refuses group hooks: `scripts/gitlab-project-hooks.py` creates or updates one project hook for each project of the group, subgroups included. Push events are off, because the hub drops them. It reads the GitLab token and the secret from environment variables (`GITLAB_ADMIN_TOKEN` and `GITLAB_WEBHOOK_TOKEN` by default) and never prints them. Run it through `omb secrets run`. A dry run is the default and writes nothing:
 
    ```sh
    omb secrets run -- python3 scripts/gitlab-project-hooks.py \
@@ -64,7 +64,11 @@ The hub accepts GitLab projects `vtc/nt/**` (`sources[gitlab].repos` in `deploy/
    ```
 
    Read the plan, then add `--apply`. A second run changes nothing. Run it again when a new repository appears in the group. GitLab does not return the secret of a hook, so use `--rotate-secret` to write a new secret on existing hooks.
-3. Check with a GitLab test delivery: the hub answers `202`.
+3. Check: `POST /groups/343/hooks/<id>/test/merge_requests_events` returns `201`. A request to the hook URL with a wrong token gets `401`, and with the right token it passes the check (a body that is not a GitLab payload gets `400`).
+
+### Custom issue tracker
+
+`PUT /groups/343/integrations/custom-issue-tracker` sets the tracker with project URL `https://vtc.taildae6a9.ts.net:8131/game-mobile-studio/`, issues URL `.../browse/NT-:id/` and the project URL as new issue URL. The group also has an active Jira integration that every project inherits, and GitLab renders `NT-42` through Jira (`oceanlabs-team.atlassian.net`), so the Custom issue tracker has no effect until the Jira integration of the group is turned off. That is a decision of the owner.
 
 Test the script: `python3 -m unittest scripts/test_gitlab_project_hooks.py`.
 
