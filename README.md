@@ -94,8 +94,8 @@ Every event has the same envelope. The `data` member depends on `kind`.
 | `opened` | PR or MR opened or reopened | `title`, `url`, `draft`, `reopened` |
 | `pushed` | New commits on the source branch | `before`, `after`, `url` |
 | `ci.finished` | A CI run ended | `source`, `scope` (`workflow`, `suite`, `job`, `status`, `pipeline`), `name`, `status` (`passed`, `failed`, `cancelled`, `skipped`), `url`, `runId`, `failedJobs` |
-| `review.finished` | The review bot ended its chain | `source` (`ocr`), `status` (`success`, `needs-person`, `failed`), `reviewedSha`, `rounds`, `maxRounds`, `items`, `commenter`, `commentId`, `commentUrl` |
-| `comment` | A comment of a bot account that is not a review summary | `commentId`, `url`, `commenter`, `edited`, `body` (cut to 32 KiB), `bodyTruncated`, `markerError` |
+| `review.finished` | A comment holds a finished review block | `source` (`ocr`), `status` (`success`, `needs-person`, `failed`), `reviewedSha`, `rounds`, `maxRounds`, `items`, `commenter`, `commentId`, `commentUrl` |
+| `comment` | A comment on a pull request that is not a review summary | `commentId`, `url`, `commenter`, `edited`, `body` (cut to 32 KiB), `bodyTruncated`, `markerError` |
 | `conflict` | The forge says the PR cannot be merged | `state`, `url` |
 | `merged` | PR or MR merged | `mergeCommitSha`, `mergedBy`, `url` |
 | `closed` | PR or MR closed without a merge | `closedBy`, `url` |
@@ -120,8 +120,8 @@ The hub reads only this block. It never reads the HTML around it.
 - A finished chain becomes a `review.finished` event. A chain that is still `running` gives no event (drop reason `review_running`).
 - `status` is `failed` when the chain failed. It is `needs-person` when a round has more real findings than fixed findings. Otherwise it is `success`. `items` lists the rounds that leave unresolved findings.
 - A comment with more than one block, or a block that cannot be read, becomes a `comment` event with `markerError` set.
-- Only comment authors that match `defaults.commentAuthors` count, and a review block counts only from an account that matches `defaults.reviewAuthors` (see [Routing](#routing-and-isolation)). A person cannot fake a review block.
-- An edited GitHub comment counts as written by the account that edited it (`sender`), because an edit replaces the text. The edit of a person is dropped, even when the comment was first written by the review bot.
+- The hub does not check who wrote the comment. A person can post a comment with a review block, so the consumer decides which `commenter` it trusts. `commenter` is in the data of both kinds for that reason.
+- An edited GitHub comment counts as written by the account that edited it (`sender`), because an edit replaces the text. When a person edits a comment of the review bot, the event carries the login of that person in `commenter`.
 
 ### Schema and versioning
 
@@ -139,11 +139,10 @@ OMB event contract v1 belongs to OMB. The hub keeps a copy for its tests in `app
 `route.Router` applies these rules in this order.
 
 1. **Kind scope.** If `defaults.kinds` is not empty and the kind is not in it, the event is dropped (`kind_out_of_scope`).
-2. **Comment authors.** A `comment` or `review.finished` event passes only when its commenter matches a glob of `defaults.commentAuthors`. Default: `*[bot]`. A person cannot register a login with `[`, but a login that ends in `-bot` is free to take, so the default does not include it. A GitLab bot account has no `[bot]` suffix and must be listed by its exact name. A pattern made only of `*` is refused. A comment without an author never counts. Otherwise the event is dropped (`comment_author_out_of_scope`). A `review.finished` event must also match `defaults.reviewAuthors`; there is no default, so with an empty list every `review.finished` event is dropped (`review_author_out_of_scope`).
-3. **Owner.** The event `author` is compared with the `identities` of every enabled subscriber for the provider. The comparison ignores case. The subscriber that matches owns the event.
-4. **Subscriptions (GitHub only).** A subscriber also receives a GitHub event when the repository matches a glob in one of its `subscriptions`, and the kind is in that subscription's `kinds` (or the list is empty). GitLab MRs go only to their author. This is a decision of the person.
-5. **No subscriber found.** The event is dropped. The reason is `no_owner` when the event has no author. It is `no_subscriber` when the author is unknown to every subscriber.
-6. **Filters.** For each selected subscriber, the subscriber `filter` must match. Then each enabled sink `filter` must match. A filter has `providers`, `repos.include`, `repos.exclude` and `kinds`. An empty field matches everything. If no sink is left, the event is dropped (`filtered`).
+2. **Owner.** The event `author` is compared with the `identities` of every enabled subscriber for the provider. The comparison ignores case. The subscriber that matches owns the event.
+3. **Subscriptions (GitHub only).** A subscriber also receives a GitHub event when the repository matches a glob in one of its `subscriptions`, and the kind is in that subscription's `kinds` (or the list is empty). GitLab MRs go only to their author. This is a decision of the person.
+4. **No subscriber found.** The event is dropped. The reason is `no_owner` when the event has no author. It is `no_subscriber` when the author is unknown to every subscriber.
+5. **Filters.** For each selected subscriber, the subscriber `filter` must match. Then each enabled sink `filter` must match. A filter has `providers`, `repos.include`, `repos.exclude` and `kinds`. An empty field matches everything. If no sink is left, the event is dropped (`filtered`).
 
 The result is a list of targets (`subscriber/sink`). The hub stores one outbox row for each target.
 
@@ -154,7 +153,7 @@ Isolation:
 - Each sink has its own queue and its own backoff. A down sink delays no other sink.
 - Logs and counters carry the subscriber and sink names.
 
-Glob rules (`repos`, `commentAuthors`, `reviewAuthors`): `*` matches any run of characters except `/`. `**` matches any run, `/` included. Matching ignores case. `[` and `]` stand for themselves, so `*[bot]` matches a login that ends with the text `[bot]`.
+Glob rules (`repos`): `*` matches any run of characters except `/`. `**` matches any run, `/` included. Matching ignores case. `[` and `]` stand for themselves, so `*[bot]` matches a login that ends with the text `[bot]`.
 
 ### Drop reasons
 
@@ -166,8 +165,6 @@ The hub counts each drop in `hub_dropped_total{source,reason}`. It still answers
 | `no_subscriber` | The author is not an identity of any enabled subscriber. |
 | `filtered` | A subscriber filter or every sink filter rejected the event. |
 | `kind_out_of_scope` | `defaults.kinds` excludes the kind. |
-| `comment_author_out_of_scope` | The commenter does not match `defaults.commentAuthors`, or the comment has no author. |
-| `review_author_out_of_scope` | A review block whose commenter does not match `defaults.reviewAuthors`, or has no author. |
 | `repo_out_of_source_scope` | The event is of a repository that the `repos` globs of the source do not cover. The hub does not route it and does not remember its pull request. |
 | `unsupported_event`, `unsupported_action` | The webhook type or action is not used. |
 | `no_pull_request` | A check or status event names no known PR. A pull request listed with a base in another repository does not count. |
@@ -254,8 +251,6 @@ An enabled source whose variable is empty stops the load.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `kinds` | list of event kinds | all kinds | Kinds that the hub accepts at all. |
-| `commentAuthors` | list of globs | `["*[bot]"]` | Accounts whose comments count. A pattern made only of `*` is refused. |
-| `reviewAuthors` | list of globs | none | Accounts that write review blocks. Only their comments become `review.finished` events. With an empty list every `review.finished` event is dropped. A pattern made only of `*` is refused. |
 | `delivery` | object | see below | Default retry policy of every sink. |
 
 `delivery` (in `defaults` and in each sink; a zero field of a sink takes the default):
@@ -521,7 +516,7 @@ curl -H "Authorization: Bearer $HUB_API_TOKEN" \
 
 ### Consumer subscriptions
 
-A system such as a project tracker can subscribe over HTTP, without a config change or a restart. A consumer receives **every** event of the providers and kinds it chose, whoever opened the pull request, also GitLab merge requests and events with no known author. The person routing stays as it is, and a consumer is added on top of it. The global `defaults.kinds` scope and the bot-only rules for `comment` and `review.finished` events still apply, so a human comment never reaches a consumer.
+A system such as a project tracker can subscribe over HTTP, without a config change or a restart. A consumer receives **every** event of the providers and kinds it chose, whoever opened the pull request, also GitLab merge requests and events with no known author. The person routing stays as it is, and a consumer is added on top of it. The global `defaults.kinds` scope still applies. The hub relays every comment and review block to a consumer that chose the kind, whoever wrote it. The consumer ignores the commenters it does not need.
 
 All four endpoints need `Authorization: Bearer <value of the variable api.adminTokenEnv>`. A wrong or missing token gives `401`, the read token gives `403`, and an empty admin variable gives `503` to every request.
 

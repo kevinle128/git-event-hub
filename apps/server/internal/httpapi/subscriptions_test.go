@@ -262,8 +262,9 @@ func TestConsumerDoesNotReceiveOtherProviders(t *testing.T) {
 
 	// A GitHub event of kevin goes to kevin's sinks only; the consumer chose gitlab.
 	require.Equal(t, http.StatusAccepted, send(h, "github/pull_request.opened.json").Status)
-	// A human comment stays dropped for the consumer too.
-	assert.Equal(t, 0, send(h, "gitlab/note.mr-human.json").Accepted)
+	// The consumer chose no comment kind, so a comment goes to kevin's sinks
+	// only, whoever wrote it.
+	send(h, "gitlab/note.mr-human.json")
 	time.Sleep(100 * time.Millisecond)
 	assert.Zero(t, rcv.count())
 }

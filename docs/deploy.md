@@ -24,7 +24,7 @@ The Secret `git-event-hub-env` in the namespace `git-event-hub` is created by ha
 
 ## Config change
 
-Edit `deploy/k8s/config/config.yaml` (subscribers, sinks, `repos` globs, bot accounts) and merge to `master`. Argo CD updates the ConfigMap, the kubelet updates the mounted file, and the hub reloads it within seconds. No restart is needed, except for `server`, `database` and `log`, and for a changed environment variable.
+Edit `deploy/k8s/config/config.yaml` (subscribers, sinks, `repos` globs) and merge to `master`. Argo CD updates the ConfigMap, the kubelet updates the mounted file, and the hub reloads it within seconds. No restart is needed, except for `server`, `database` and `log`, and for a changed environment variable.
 
 `*` in a `repos` glob does not match `/`. A GitLab project in a subgroup needs a longer glob.
 
@@ -103,6 +103,6 @@ The CronJob `postgres-backup` writes a daily dump (`pg_dump -Fc`) to the PVC `hu
 - Create the Secret `git-event-hub-env` from the Vault values.
 - Apply the Argo CD Application (cutover step 6).
 - Create or repoint the Funnel route.
-- Confirm the subscriber list, the bot accounts and the `repos` globs in `deploy/k8s/config/config.yaml`.
+- Confirm the subscriber list and the `repos` globs in `deploy/k8s/config/config.yaml`.
 - On GitHub, require the CI workflow in the branch protection rule for `master` and let `github-actions[bot]` push the tag commit.
 - Make the GHCR package public, or add an image pull Secret.

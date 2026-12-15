@@ -16,8 +16,6 @@ sources:
 api: {tokenEnv: T_API}
 server: {maxBodyBytes: 2000000}
 defaults:
-  commentAuthors: ["*[bot]", "ocr-review-bot"]
-  reviewAuthors: ["kevinle128-ocr[bot]", "ocr-review-bot"]
 subscribers:
   - id: kevin
     identities: {gitlab: [kevin.le]}

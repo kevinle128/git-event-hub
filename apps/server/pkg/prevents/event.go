@@ -195,8 +195,8 @@ type ConflictData struct {
 	URL   string `json:"url"`
 }
 
-// CommentData is the data of a "comment" event: a comment of a bot account
-// that is not a review summary.
+// CommentData is the data of a "comment" event: a comment on a pull request
+// that is not a review summary. The hub does not judge the commenter.
 type CommentData struct {
 	CommentID string `json:"commentId"`
 	URL       string `json:"url"`

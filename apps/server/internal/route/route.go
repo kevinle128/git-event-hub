@@ -22,12 +22,10 @@ import (
 
 // Reasons for a drop. They are metric labels, so the set stays small.
 const (
-	ReasonKind          = "kind_out_of_scope"
-	ReasonCommentAuthor = "comment_author_out_of_scope"
-	ReasonReviewAuthor  = "review_author_out_of_scope"
-	ReasonNoOwner       = "no_owner"
-	ReasonNoSubscriber  = "no_subscriber"
-	ReasonFiltered      = "filtered"
+	ReasonKind         = "kind_out_of_scope"
+	ReasonNoOwner      = "no_owner"
+	ReasonNoSubscriber = "no_subscriber"
+	ReasonFiltered     = "filtered"
 )
 
 // Target is one sink that must receive an event.
@@ -41,12 +39,10 @@ func (t Target) Key() string { return config.Key(t.Subscriber, t.Sink) }
 
 // Router is built from one configuration and is safe for concurrent use.
 type Router struct {
-	consumers      []consumer
-	kinds          map[prevents.Kind]bool
-	commentAuthors glob.Set
-	reviewAuthors  glob.Set
-	owners         map[prevents.Provider]map[string]int // login (lower case) -> index in subs
-	subs           []subscriber
+	consumers []consumer
+	kinds     map[prevents.Kind]bool
+	owners    map[prevents.Provider]map[string]int // login (lower case) -> index in subs
+	subs      []subscriber
 }
 
 // Consumer is a subscription that a system made through the API. A consumer
@@ -88,19 +84,9 @@ type sinkRoute struct {
 // New compiles the routing of a configuration and the consumer subscriptions.
 // Disabled subscribers and sinks are left out.
 func New(c *config.Config, consumers ...Consumer) (*Router, error) {
-	ca, err := glob.CompileSet(c.Defaults.CommentAuthors)
-	if err != nil {
-		return nil, err
-	}
-	ra, err := glob.CompileSet(c.Defaults.ReviewAuthors)
-	if err != nil {
-		return nil, err
-	}
 	r := &Router{
-		kinds:          kindSet(c.Defaults.Kinds),
-		commentAuthors: ca,
-		reviewAuthors:  ra,
-		owners:         map[prevents.Provider]map[string]int{},
+		kinds:  kindSet(c.Defaults.Kinds),
+		owners: map[prevents.Provider]map[string]int{},
 	}
 	for _, p := range prevents.Providers {
 		r.owners[p] = map[string]int{}
@@ -153,24 +139,6 @@ func New(c *config.Config, consumers ...Consumer) (*Router, error) {
 func (r *Router) Route(e prevents.Event) ([]Target, string) {
 	if r.kinds != nil && !r.kinds[e.Kind] {
 		return nil, ReasonKind
-	}
-	// A comment counts only when a bot account wrote it. Otherwise any
-	// person could post a fake review block on a public repository. A review
-	// block needs a review account, because other bots can quote user text.
-	// A comment with no author never counts.
-	switch e.Kind {
-	case prevents.KindComment:
-		if c := e.Commenter(); c == "" || !r.commentAuthors.Any(c) {
-			return nil, ReasonCommentAuthor
-		}
-	case prevents.KindReviewFinished:
-		c := e.Commenter()
-		if c == "" || !r.reviewAuthors.Any(c) {
-			return nil, ReasonReviewAuthor
-		}
-		if !r.commentAuthors.Any(c) {
-			return nil, ReasonCommentAuthor
-		}
 	}
 	picked := map[int]bool{}
 	if e.Author != nil && *e.Author != "" {

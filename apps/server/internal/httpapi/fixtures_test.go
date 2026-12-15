@@ -41,10 +41,10 @@ var fixtureExpect = map[string]struct {
 	"github/status.ocr-review-success.json":                    {drop: "review_status_context"},
 	"github/issue_comment.ocr-summary.json":                    {events: []string{"review.finished>" + kevinSinks}},
 	"github/issue_comment.ocr-summary-edited.json":             {events: []string{"review.finished>" + kevinSinks}},
-	"github/issue_comment.ocr-summary-edited-by-person.json":   {drop: "review_author_out_of_scope"},
+	"github/issue_comment.ocr-summary-edited-by-person.json":   {events: []string{"review.finished>" + kevinSinks}},
 	"github/issue_comment.ocr-round.json":                      {events: []string{"comment>" + kevinSinks}},
-	"github/issue_comment.human.json":                          {drop: "comment_author_out_of_scope"},
-	"github/issue_comment.fake-marker-by-human.json":           {drop: "review_author_out_of_scope"},
+	"github/issue_comment.human.json":                          {events: []string{"comment>" + kevinSinks}},
+	"github/issue_comment.fake-marker-by-human.json":           {events: []string{"review.finished>" + kevinSinks}},
 	"github/issue_comment.on-issue.json":                       {drop: "not_a_pull_request"},
 
 	"gitlab/merge_request.open.json":                      {events: []string{"opened>" + kevinSinks}},
@@ -63,7 +63,7 @@ var fixtureExpect = map[string]struct {
 	"gitlab/pipeline.branch-failed.json":                  {events: []string{"ci.finished>" + kevinSinks}},
 	"gitlab/note.mr-ocr-summary.json":                     {events: []string{"review.finished>" + kevinSinks}},
 	"gitlab/note.mr-ocr-round.json":                       {events: []string{"comment>" + kevinSinks}},
-	"gitlab/note.mr-human.json":                           {drop: "comment_author_out_of_scope"},
+	"gitlab/note.mr-human.json":                           {events: []string{"comment>" + kevinSinks}},
 	"gitlab/note.system.json":                             {drop: "system_note"},
 	"gitlab/note.issue.json":                              {drop: "not_a_pull_request"},
 	// Sent to a hub that has not seen the merge request: a note names the
