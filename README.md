@@ -56,7 +56,7 @@ The hub answers the forge after the transaction commits. A crash or a down consu
 | `route` | Decides which sinks receive an event, or why none does. |
 | `store` | Postgres state through GORM: receipts, events, outbox, delivery log, PR memory. It also serves the read queries. |
 | `dispatch` | One dispatcher for each sink: claim, deliver, settle, backoff, expiry. |
-| `sink`, `sink/omb`, `sink/webhook` | Outbound port and adapters. |
+| `sink`, `sink/omb`, `sink/webhook`, `sink/stream` | Outbound port and adapters. `sink/stream` is the queue of one machine on the [event stream](#event-stream). |
 | `hub` | The core. `Receive` handles one webhook. It also reloads the configuration and runs the dispatchers and the pruning loop. It knows no HTTP framework. |
 | `httpapi` | Echo routes generated from `api/openapi.yaml`, the bearer check and the request log. |
 | `config` | YAML configuration (Viper, validator) and the reloading store. |
@@ -144,6 +144,8 @@ OMB event contract v1 belongs to OMB. The hub keeps a copy for its tests in `app
 4. **No subscriber found.** The event is dropped. The reason is `no_owner` when the event has no author. It is `no_subscriber` when the author is unknown to every subscriber.
 5. **Filters.** For each selected subscriber, the subscriber `filter` must match. Then each enabled sink `filter` must match. A filter has `providers`, `repos.include`, `repos.exclude` and `kinds`. An empty field matches everything. If no sink is left, the event is dropped (`filtered`).
 
+Every machine on the [event stream](#event-stream) is one more target of each event except `comment`, whoever opened the pull request. Subscriber and sink filters do not apply to a machine.
+
 The result is a list of targets (`subscriber/sink`). The hub stores one outbox row for each target.
 
 Isolation:
@@ -230,7 +232,7 @@ A zero value takes the default. A default cannot be switched off with `0`.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `tokenEnv` | string | `HUB_API_TOKEN` | Variable that holds the bearer token of `GET /api/events`, `GET /api/deliveries` and `/metrics`. If the variable is empty, these endpoints refuse every request. |
-| `adminTokenEnv` | string | `HUB_ADMIN_TOKEN` | Variable that holds the admin bearer token of the subscription endpoints (`/api/subscriptions/*`, `/api/admin/check`). If the variable is empty, these endpoints answer `503` to every request. The read token cannot call them, and the admin token cannot call the read endpoints. |
+| `adminTokenEnv` | string | `HUB_ADMIN_TOKEN` | Variable that holds the admin token. It is the bearer token of the subscription endpoints (`/api/subscriptions/*`, `/api/admin/check`) and the key of the [event stream](#event-stream). If the variable is empty, the subscription endpoints answer `503` to every request and the stream closes every connection. The read token cannot call them, and the admin token cannot call the read endpoints. |
 
 ### `sources`
 
@@ -272,7 +274,7 @@ An enabled source whose variable is empty stops the load.
 | `eventsDays` | int | `30` | Events, finished outbox rows and the delivery log. |
 | `indexDays` | int | `60` | PR memory, counted from the last event of the PR. |
 
-The hub prunes once at start and then every hour. Rows of sinks that are no longer configured go after `eventsDays` too. A sink or subscriber that is only disabled keeps its pending rows.
+The hub prunes once at start and then every hour. It also removes each machine of the [event stream](#event-stream) that it has not seen for 7 days, with its queue. Rows of sinks that are no longer configured go after `eventsDays` too. A sink or subscriber that is only disabled keeps its pending rows.
 
 ### `subscribers`
 
@@ -280,7 +282,7 @@ A list. Each entry is one team member, or one system.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `id` | string, required | none | Name (same character rules as a source name). Unique. |
+| `id` | string, required | none | Name (same character rules as a source name). Unique. `consumer` and `machine` are reserved. |
 | `enabled` | bool | `true` | A disabled subscriber receives nothing and owns no identity. |
 | `identities.github` | list of strings | none | GitHub logins. Case is ignored. |
 | `identities.gitlab` | list of strings | none | GitLab usernames. Include any bot or token account that agents use to open MRs. |
@@ -538,6 +540,58 @@ curl -X PUT -H "Authorization: Bearer $HUB_ADMIN_TOKEN" -H "Content-Type: applic
   -d '{"url":"http://plane.example/hook","secret":"...","kinds":["opened","merged"],"providers":["gitlab"]}' \
   "http://localhost:8080/api/subscriptions/plane:demo"
 ```
+
+### Event stream
+
+A machine, for example a developer laptop, opens a WebSocket and receives the events of every project. The hub never calls the machine.
+
+`GET /api/stream` upgrades to WebSocket. Each frame is one JSON object in a text message.
+
+| Direction | Frame | When |
+|---|---|---|
+| machine to hub | `{"type":"hello","v":1,"key":"<admin token>","machineId":"<uuid>","name":"<host name>"}` | The first frame, within 10 s. |
+| hub to machine | `{"type":"ready","projects":[{"provider":"github","repos":["kevinle128/*"]}]}` | After a good hello. It is always the first frame of the hub. |
+| hub to machine | `{"type":"event","event":{...pr-event v1...}}` | One event. |
+| machine to hub | `{"type":"ack","id":"<event id>"}` | The machine has the event. |
+| hub to machine | `{"type":"projects","projects":[...]}` | After each configuration reload. |
+
+After the hello, the hub ignores every other frame. A frame of the machine must not be larger than 32 KiB.
+
+**Key.** The key is the admin token (`api.adminTokenEnv`). It is in the first frame, not in the URL or a header, so it does not get into access logs. Each machine with this key can also call the subscription endpoints. To revoke it, change the secret and restart the hub. Every machine and every consumer client then needs the new key.
+
+**Projects.** `projects` has one entry for each source that is on, in the order of the configuration. `repos` are the globs of `sources[].repos`, with the [glob rules](#routing-and-isolation) of the hub. A source without `repos` accepts every repository, and its entry lists `["**"]`.
+
+**Queue.**
+
+- `machineId` names the queue. The client makes it once and keeps it. Two machines with one key both receive every event.
+- The queue starts at the first connection. Events that came earlier are not kept.
+- The queue takes every event except `comment`. `defaults.kinds` still applies.
+- `data.commenter` of `review.finished` is passed on as it is. The hub does not judge it, so the client must.
+- An event waits at most 7 days. Then it becomes `expired`. Being offline uses no delivery attempt, and `maxAttempts` and `backoff` do not apply to a machine.
+- A machine that the hub has not seen for 7 days is removed with its queue. Its next connection starts a new queue.
+- The queue is named `machine/<machineId>` in `/metrics` and in the `targets` of `GET /api/events`, and `/healthz` counts it as a sink.
+
+**Delivery and ack.**
+
+- The hub sends the oldest events first, at most `defaults.delivery.batchSize` at a time. It sends the next ones after every event of this group has an ack.
+- An ack must come within `defaults.delivery.timeout`. If it does not, the hub closes the socket, writes a warning with the machine id and the first event without an ack, and sends the events without an ack again after the reconnect. No attempt is counted. Acks that came in time stay.
+- **The client acks every `event` frame after it has stored it, and also a duplicate, a frame that it drops, and one that it cannot use.** An event that never gets an ack closes the socket at each timeout until it expires. When a full group never gets an ack, no later event arrives.
+- Delivery is at least once. The client drops a repeated event `id`.
+- A disconnect or a hub stop before the ack sends the event again, and so does a reload that changes `defaults.delivery`. No attempt is counted.
+
+**Ping and close codes.** The hub pings every 30 s and closes the socket after two missed pongs. A WebSocket client answers pings by itself.
+
+| Code | Cause | The client |
+|---|---|---|
+| `4401` | The key is wrong, or the hub has no admin token. | Stops. It needs another key. |
+| `4409` | A newer connection with the same `machineId` replaced this one. | Does not reconnect at once. Otherwise two processes with one id close each other in a loop. |
+| `1008` | No hello within 10 s, or no ack within the timeout. | Reconnects. |
+| `1002` | The first frame is not a good hello: not JSON, another `type` or `v`, or a `machineId` that is not a UUID. | Needs a fix. |
+| `1001` | The hub stops, or two pongs are missing. | Reconnects. |
+| `1011` | The hub cannot save the machine. | Reconnects after a wait. |
+| `1009` | A frame is larger than 32 KiB. | Needs a fix. |
+
+A machine that was asleep usually receives no close frame and sees `1006`. It reconnects.
 
 ### Web UI
 

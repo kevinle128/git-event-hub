@@ -10,6 +10,9 @@
 // A consumer subscription is a system that registered through the API. It
 // receives every event of its providers and kinds, whoever opened the pull
 // request, on top of the person routing.
+//
+// A machine on the event stream receives every event except comments, also on
+// top of the person routing. Comments of review rounds must not wake an agent.
 package route
 
 import (
@@ -40,6 +43,7 @@ func (t Target) Key() string { return config.Key(t.Subscriber, t.Sink) }
 // Router is built from one configuration and is safe for concurrent use.
 type Router struct {
 	consumers []consumer
+	machines  []string
 	kinds     map[prevents.Kind]bool
 	owners    map[prevents.Provider]map[string]int // login (lower case) -> index in subs
 	subs      []subscriber
@@ -135,6 +139,10 @@ func New(c *config.Config, consumers ...Consumer) (*Router, error) {
 	return r, nil
 }
 
+// AddMachines adds the machines of the event stream. Call it before the
+// router is shared between goroutines.
+func (r *Router) AddMachines(ids ...string) { r.machines = append(r.machines, ids...) }
+
 // Route returns the sinks that must receive e, or none and the reason.
 func (r *Router) Route(e prevents.Event) ([]Target, string) {
 	if r.kinds != nil && !r.kinds[e.Kind] {
@@ -172,6 +180,11 @@ func (r *Router) Route(e prevents.Event) ([]Target, string) {
 			out = append(out, Target{Subscriber: config.ConsumerSubscriber, Sink: c.name})
 		}
 	}
+	if e.Kind != prevents.KindComment {
+		for _, id := range r.machines {
+			out = append(out, Target{Subscriber: config.MachineSubscriber, Sink: id})
+		}
+	}
 	if len(out) > 0 {
 		return out, ""
 	}
@@ -184,7 +197,7 @@ func (r *Router) Route(e prevents.Event) ([]Target, string) {
 	return nil, ReasonNoSubscriber
 }
 
-// Keys returns the queue names of every enabled sink and consumer.
+// Keys returns the queue names of every enabled sink, consumer and machine.
 func (r *Router) Keys() []string {
 	var out []string
 	for _, s := range r.subs {
@@ -192,7 +205,16 @@ func (r *Router) Keys() []string {
 			out = append(out, config.Key(s.id, k.name))
 		}
 	}
-	return append(out, r.ConsumerKeys()...)
+	return append(append(out, r.ConsumerKeys()...), r.MachineKeys()...)
+}
+
+// MachineKeys returns the queue name of every machine.
+func (r *Router) MachineKeys() []string {
+	out := make([]string, 0, len(r.machines))
+	for _, id := range r.machines {
+		out = append(out, config.MachineKey(id))
+	}
+	return out
 }
 
 // ConsumerKeys returns the queue name of every consumer subscription.

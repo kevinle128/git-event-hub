@@ -8,19 +8,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/coder/websocket"
 	"go.uber.org/zap"
 
 	"git-event-hub/internal/config"
 	"git-event-hub/internal/dispatch"
 	"git-event-hub/internal/metrics"
 	"git-event-hub/internal/normalize"
+	"git-event-hub/internal/sink"
+	"git-event-hub/internal/sink/stream"
 	"git-event-hub/internal/source"
 	"git-event-hub/internal/store"
 )
@@ -40,14 +45,26 @@ type Hub struct {
 	// two changes cannot apply their results out of order.
 	consumerMu sync.Mutex
 
-	mu          sync.Mutex
-	consumers   []store.Consumer // guarded by mu
+	// machineMu serializes a new connection, the removal of old machines and
+	// the stop, so none of them sees a machine half made.
+	machineMu sync.Mutex
+
+	mu        sync.Mutex
+	consumers []store.Consumer // guarded by mu
+	// machines holds the sink of every known machine, by machine id; a sink
+	// outlives its dispatcher. Guarded by mu.
+	machines    map[string]*stream.Sink
 	dispatchers map[string]*running
 	baseCtx     context.Context
 	cancel      context.CancelFunc
 	wg          sync.WaitGroup
 	// pollInterval is how often the config file is checked; tests shorten it.
 	pollInterval time.Duration
+	// helloTimeout and pingInterval time the event stream.
+	helloTimeout time.Duration
+	pingInterval time.Duration
+	sockets      sync.WaitGroup // open sockets of machines
+	stopped      bool           // no new socket is taken; guarded by mu
 }
 
 type running struct {
@@ -64,6 +81,10 @@ func New(st *store.Store, cfg *config.Store, m *metrics.Registry, log *zap.Logge
 	if err != nil {
 		return nil, fmt.Errorf("hub: load consumer subscriptions: %w", err)
 	}
+	known, err := st.LoadMachines(context.Background())
+	if err != nil {
+		return nil, fmt.Errorf("hub: load machines: %w", err)
+	}
 	rt, err := buildRuntime(cfg.Current(), getenv, routeConsumers(consumers))
 	if err != nil {
 		return nil, err
@@ -71,6 +92,12 @@ func New(st *store.Store, cfg *config.Store, m *metrics.Registry, log *zap.Logge
 	h := &Hub{
 		store: st, cfg: cfg, metrics: m, log: log, getenv: getenv, consumers: consumers,
 		dispatchers: map[string]*running{}, pollInterval: 2 * time.Second,
+		machines:     map[string]*stream.Sink{},
+		helloTimeout: 10 * time.Second, pingInterval: 30 * time.Second,
+	}
+	for _, mc := range known {
+		h.machines[mc.MachineID] = stream.New(mc.MachineID, log)
+		rt.router.AddMachines(mc.MachineID)
 	}
 	h.rt.Store(rt)
 	return h, nil
@@ -79,6 +106,15 @@ func New(st *store.Store, cfg *config.Store, m *metrics.Registry, log *zap.Logge
 // SetPollInterval changes how often the config file is checked. Call it
 // before Start.
 func (h *Hub) SetPollInterval(d time.Duration) { h.pollInterval = d }
+
+// SetStreamTiming changes how long the event stream waits for a hello and how
+// often it pings. Call it before Start.
+func (h *Hub) SetStreamTiming(hello, ping time.Duration) {
+	h.helloTimeout, h.pingInterval = hello, ping
+}
+
+// StreamTiming returns the values of SetStreamTiming.
+func (h *Hub) StreamTiming() (hello, ping time.Duration) { return h.helloTimeout, h.pingInterval }
 
 // Start runs the dispatchers, the config watcher and the pruning loop. They
 // stop with Stop.
@@ -108,7 +144,8 @@ func (h *Hub) Start() error {
 	return nil
 }
 
-// Stop ends the dispatchers and loops and waits for them.
+// Stop ends the dispatchers and loops and waits for them, then closes the
+// sockets of the machines. The HTTP server does not close them.
 func (h *Hub) Stop() {
 	h.mu.Lock()
 	cancel := h.cancel
@@ -118,31 +155,63 @@ func (h *Hub) Stop() {
 	}
 	h.wg.Wait()
 	h.stopAll()
+	h.closeSockets()
+}
+
+// closeSockets runs after the dispatchers have stopped, so a delivery that
+// the stop ends is not taken for a lost socket.
+func (h *Hub) closeSockets() {
+	h.machineMu.Lock()
+	h.mu.Lock()
+	h.stopped = true
+	for _, s := range h.machines {
+		if c := s.Conn(); c != nil {
+			c.Close(websocket.StatusGoingAway, "the hub is stopping")
+		}
+	}
+	h.mu.Unlock()
+	h.machineMu.Unlock()
+	h.sockets.Wait()
 }
 
 // Apply swaps in a configuration now, as a reload does. Tests use it.
 func (h *Hub) Apply(c *config.Config) error { return h.apply(c) }
 
 // apply swaps in the runtime of c and reconciles the dispatchers. A sink
-// whose entry did not change keeps running.
+// whose entry did not change keeps running. Every connected machine gets the
+// project list of c.
 func (h *Hub) apply(c *config.Config) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.applyLocked(c)
+	if err := h.applyLocked(c); err != nil {
+		return err
+	}
+	for _, s := range h.machines {
+		if conn := s.Conn(); conn != nil {
+			conn.Reload()
+		}
+	}
+	return nil
 }
 
 // applyLocked is apply for a caller that holds h.mu. The sinks are the
-// configured ones and the consumer subscriptions in h.consumers.
+// configured ones, the consumer subscriptions in h.consumers and the machines
+// in h.machines.
 func (h *Hub) applyLocked(c *config.Config) error {
 	rt, err := buildRuntime(c, h.getenv, routeConsumers(h.consumers))
 	if err != nil {
 		return err
 	}
+	ids := slices.Sorted(maps.Keys(h.machines))
+	rt.router.AddMachines(ids...)
 	want := map[string]sinkSpec{}
 	for _, sp := range enabledSinks(c) {
 		want[sp.key] = sp
 	}
 	for _, sp := range consumerSinks(c, h.consumers) {
+		want[sp.key] = sp
+	}
+	for _, sp := range machineSinks(c, ids) {
 		want[sp.key] = sp
 	}
 	// Build every new adapter first, so a bad entry changes nothing.
@@ -151,8 +220,10 @@ func (h *Hub) applyLocked(c *config.Config) error {
 		if r, ok := h.dispatchers[key]; ok && reflect.DeepEqual(r.spec, sp) {
 			continue
 		}
-		adapter, err := newSink(sp, h.getenv)
-		if err != nil {
+		var adapter sink.EventSink
+		if sp.machine != "" {
+			adapter = h.machines[sp.machine]
+		} else if adapter, err = newSink(sp, h.getenv); err != nil {
 			return err
 		}
 		built[key] = dispatch.NewDispatcher(key, h.store, adapter, sp.cfg.Delivery, h.metrics, h.log)
@@ -248,12 +319,108 @@ func (h *Hub) wake(keys []string) {
 	}
 }
 
+// Prune removes the machines that were not seen for the retention time, then
+// the old data.
+func (h *Hub) Prune(ctx context.Context) error {
+	// A failed removal must not stop the pruning of old data.
+	err := h.removeOldMachines(ctx)
+	rt := h.rt.Load()
+	return errors.Join(err, h.store.Prune(ctx, rt.cfg.Retention, pruneKeys(rt)))
+}
+
+func (h *Hub) removeOldMachines(ctx context.Context) error {
+	h.machineMu.Lock()
+	defer h.machineMu.Unlock()
+	var connected []string
+	h.mu.Lock()
+	for id, s := range h.machines {
+		if s.Ready() {
+			connected = append(connected, id)
+		}
+	}
+	h.mu.Unlock()
+	// A connected machine is seen now. Without this, a restart would remove
+	// one that has been connected for longer than the retention time.
+	if err := h.store.TouchMachines(ctx, connected); err != nil {
+		return err
+	}
+	gone, err := h.store.DeleteMachinesNotSeenSince(ctx, time.Now().Add(-machineRetention))
+	if err != nil || len(gone) == 0 {
+		return err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, id := range gone {
+		delete(h.machines, id)
+		h.log.Info("machine removed", zap.String("machine", id))
+	}
+	if h.baseCtx == nil {
+		return nil
+	}
+	return h.applyLocked(h.rt.Load().cfg)
+}
+
+// Projects returns the project list of the configuration in force.
+func (h *Hub) Projects() []stream.Project { return h.rt.Load().projects() }
+
+// ErrStopping is the answer of Connect while the hub stops.
+var ErrStopping = errors.New("the hub is stopping")
+
+// Connect makes c the socket of a machine, and makes the queue of the machine
+// on its first connection. From then on, events are queued for it. The older
+// socket of the same machine is closed. The caller runs disconnect when c has
+// ended.
+func (h *Hub) Connect(ctx context.Context, machineID, name string, c *stream.Conn) (disconnect func(), err error) {
+	h.machineMu.Lock()
+	defer h.machineMu.Unlock()
+	h.mu.Lock()
+	stopped := h.stopped
+	h.mu.Unlock()
+	if stopped {
+		return nil, ErrStopping
+	}
+	if err := h.store.SaveMachine(ctx, machineID, name); err != nil {
+		return nil, err
+	}
+	h.mu.Lock()
+	s, known := h.machines[machineID]
+	if !known {
+		s = stream.New(machineID, h.log)
+		h.machines[machineID] = s
+		if err := h.applyLocked(h.rt.Load().cfg); err != nil {
+			delete(h.machines, machineID)
+			h.mu.Unlock()
+			return nil, err
+		}
+	}
+	older := s.Attach(c)
+	h.sockets.Add(1)
+	h.mu.Unlock()
+	if older != nil {
+		older.Close(closeReplaced, "a newer connection of this machine")
+	}
+	h.wake([]string{config.MachineKey(machineID)})
+	return func() {
+		defer h.sockets.Done()
+		s.Detach(c)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		// The retention time of an offline machine counts from now.
+		if err := h.store.TouchMachines(ctx, []string{machineID}); err != nil {
+			h.log.Error("saving the last seen time of a machine failed", zap.String("machine", machineID), zap.Error(err))
+		}
+	}, nil
+}
+
+// closeReplaced is the close code of a socket that a newer one replaced. Its
+// client must not reconnect at once.
+const closeReplaced websocket.StatusCode = 4409
+
 func (h *Hub) pruneLoop(ctx context.Context) {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
 	for {
-		rt := h.rt.Load()
-		if err := h.store.Prune(ctx, rt.cfg.Retention, pruneKeys(rt)); err != nil && ctx.Err() == nil {
+		if err := h.Prune(ctx); err != nil && ctx.Err() == nil {
 			h.log.Error("prune failed", zap.Error(err))
 		}
 		select {
