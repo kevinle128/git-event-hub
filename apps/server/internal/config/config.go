@@ -227,6 +227,13 @@ const ConsumerSubscriber = "consumer"
 // "consumer/<consumer>". A consumer name holds no "/".
 func ConsumerKey(consumer string) string { return Key(ConsumerSubscriber, consumer) }
 
+// MachineSubscriber is the subscriber part of the queue name of every machine
+// on the event stream. A configured subscriber may not use it.
+const MachineSubscriber = "machine"
+
+// MachineKey is the queue name of a machine: "machine/<machineId>".
+func MachineKey(machineID string) string { return Key(MachineSubscriber, machineID) }
+
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 
 var validate = newValidator()
@@ -351,6 +358,9 @@ func (c *Config) Validate() error {
 		subs[s.ID] = true
 		if s.ID == ConsumerSubscriber {
 			return fmt.Errorf("config: subscriber id %q is reserved for consumer subscriptions", s.ID)
+		}
+		if s.ID == MachineSubscriber {
+			return fmt.Errorf("config: subscriber id %q is reserved for the machines of the event stream", s.ID)
 		}
 		if s.On() {
 			for _, p := range prevents.Providers {

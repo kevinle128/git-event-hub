@@ -10,7 +10,7 @@ One team-wide hub for pull request events. It receives GitHub App and GitLab gro
 
 ## Tech stack
 
-- **Server** (`apps/server`): Go, Echo, fx, Viper and validator (configuration), zap, GORM on Postgres, golang-migrate, oapi-codegen, golangci-lint, testify.
+- **Server** (`apps/server`): Go, Echo, coder/websocket (event stream), fx, Viper and validator (configuration), zap, GORM on Postgres, golang-migrate, oapi-codegen, golangci-lint, testify.
 - **Database**: Postgres in production. SQLite is for tests only.
 - **Web** (`apps/web`, later): React, Vite, Tailwind, shadcn/ui. Today it holds only the generated shell. The login will be VTC SSO.
 
@@ -27,9 +27,9 @@ git-event-hub/
 │   │   │   ├── route/        # owner, subscriptions, filters, drop reasons
 │   │   │   ├── store/        # Postgres state (GORM): receipts, events, outbox, log, PR memory
 │   │   │   ├── dispatch/     # one dispatcher per sink: claim, deliver, settle, backoff
-│   │   │   ├── sink/         # outbound port; adapters omb (OMB event contract v1), webhook
+│   │   │   ├── sink/         # outbound port; adapters omb (OMB event contract v1), webhook, stream (machine WebSocket)
 │   │   │   ├── hub/          # Receive, reload, dispatcher lifecycle, pruning
-│   │   │   ├── httpapi/      # Echo handlers and bearer check
+│   │   │   ├── httpapi/      # Echo handlers, bearer check, event stream
 │   │   │   ├── api/          # GENERATED from api/openapi.yaml
 │   │   │   ├── config/       # YAML configuration and live reload
 │   │   │   └── app/          # fx wiring; blank imports of the adapters

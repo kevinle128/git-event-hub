@@ -20,6 +20,11 @@ import (
 // database cannot hold a reload or a shutdown forever.
 const settleTimeout = 30 * time.Second
 
+// gate is a sink whose consumer connects to the hub, for example a machine on
+// the event stream. While it is not ready nothing is claimed, and an event
+// without an ack counts no attempt: only maxAge ends its wait.
+type gate interface{ Ready() bool }
+
 // Dispatcher delivers the outbox of one sink, oldest event first.
 type Dispatcher struct {
 	key     string
@@ -84,6 +89,10 @@ func (d *Dispatcher) Step(ctx context.Context) (int, time.Duration) {
 		d.metrics.Add("hub_expired_total", uint64(n), "sink", d.key)
 		d.log.Warn("gave up on events that waited too long", zap.Int("count", n))
 	}
+	g, gated := d.sink.(gate)
+	if gated && !g.Ready() {
+		return 0, d.poll
+	}
 	items, wait, err := d.store.Claim(ctx, d.key, d.cfg.BatchSize, now)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -121,6 +130,8 @@ func (d *Dispatcher) Step(ctx context.Context) (int, time.Duration) {
 	for _, it := range items {
 		o, ok := byID[it.Event.ID]
 		switch {
+		case gated && !ok:
+			continue
 		case derr != nil:
 			o = sink.Outcome{State: sink.Retry, Err: derr.Error()}
 		case !ok && untried:
@@ -147,6 +158,9 @@ func (d *Dispatcher) Step(ctx context.Context) (int, time.Duration) {
 			d.metrics.Inc("hub_retried_total", "sink", d.key)
 		}
 		results = append(results, r)
+	}
+	if gated && len(results) == 0 {
+		return 0, d.poll // the socket ended or was replaced; nothing to record
 	}
 	// The settle must not stop with the run context: the sink has already
 	// seen the events.

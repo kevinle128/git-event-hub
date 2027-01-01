@@ -2,11 +2,13 @@ package hub
 
 import (
 	"fmt"
+	"time"
 
 	"git-event-hub/internal/config"
 	"git-event-hub/internal/glob"
 	"git-event-hub/internal/route"
 	"git-event-hub/internal/sink"
+	"git-event-hub/internal/sink/stream"
 	"git-event-hub/internal/sink/webhook"
 	"git-event-hub/internal/source"
 	"git-event-hub/internal/store"
@@ -54,11 +56,13 @@ func buildRuntime(cfg *config.Config, getenv func(string) string, consumers []ro
 }
 
 // sinkSpec is an enabled sink with its queue name. consumer is set for a
-// consumer subscription, whose url and secret come from the API.
+// consumer subscription, whose url and secret come from the API. machine is
+// set for a machine of the event stream.
 type sinkSpec struct {
 	key      string
 	cfg      config.Sink
 	consumer *consumerSpec
+	machine  string
 }
 
 // consumerSpec is what a running consumer sink was built from. Comparing two
@@ -93,6 +97,45 @@ func consumerSinks(cfg *config.Config, consumers []store.Consumer) []sinkSpec {
 			cfg:      config.Sink{Name: c.Name, Type: webhook.Type, Delivery: cfg.Defaults.Delivery},
 			consumer: &consumerSpec{URL: c.URL, Secret: c.Secret},
 		})
+	}
+	return out
+}
+
+// machineRetention is how long the hub keeps an event for an offline machine,
+// and a machine that it does not see.
+const machineRetention = 7 * 24 * time.Hour
+
+// machineSinks returns one sink spec for each machine. A machine follows the
+// default batch size and timeout; only its age limit differs.
+func machineSinks(cfg *config.Config, ids []string) []sinkSpec {
+	delivery := cfg.Defaults.Delivery
+	delivery.MaxAge = machineRetention
+	out := make([]sinkSpec, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, sinkSpec{
+			key:     config.MachineKey(id),
+			cfg:     config.Sink{Name: id, Type: "stream", Delivery: delivery},
+			machine: id,
+		})
+	}
+	return out
+}
+
+// projects is the project list of the event stream: one entry for each source
+// that is on. A source without repos accepts every repository, which "**"
+// says in the glob rules of the hub.
+func (rt *runtime) projects() []stream.Project {
+	out := []stream.Project{}
+	for _, sc := range rt.cfg.Sources {
+		src, on := rt.sources[sc.Name]
+		if !on {
+			continue
+		}
+		repos := sc.Repos
+		if len(repos) == 0 {
+			repos = []string{"**"}
+		}
+		out = append(out, stream.Project{Provider: src.Provider(), Repos: repos})
 	}
 	return out
 }
@@ -154,8 +197,8 @@ func configuredKeys(cfg *config.Config) []string {
 	return out
 }
 
-// pruneKeys lists the queues that Prune must keep: every configured sink and
-// every consumer subscription.
+// pruneKeys lists the queues that Prune must keep: every configured sink,
+// every consumer subscription and every machine.
 func pruneKeys(rt *runtime) []string {
-	return append(configuredKeys(rt.cfg), rt.router.ConsumerKeys()...)
+	return append(append(configuredKeys(rt.cfg), rt.router.ConsumerKeys()...), rt.router.MachineKeys()...)
 }

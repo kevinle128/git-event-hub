@@ -162,3 +162,10 @@ func TestConsumerQueuesCannotCollideWithSubscribers(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "reserved")
 }
+
+func TestMachineQueuesCannotCollideWithSubscribers(t *testing.T) {
+	assert.Equal(t, "machine/m1", MachineKey("m1"))
+	_, err := Parse([]byte(strings.Replace(minimal, "id: kevin", "id: machine", 1)))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "reserved")
+}

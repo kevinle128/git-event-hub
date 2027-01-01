@@ -1,6 +1,7 @@
 // Package httpapi is the HTTP face of the hub: Echo routes generated from
 // api/openapi.yaml, the bearer checks (read token for the read endpoints,
-// admin token for the subscription endpoints), and the request log.
+// admin token for the subscription endpoints), the event stream and the
+// request log.
 package httpapi
 
 import (
@@ -47,6 +48,9 @@ func New(h *hub.Hub, cfg *config.Store, getenv func(string) string, log *zap.Log
 	e.Use(middleware.Recover())
 	e.Use(s.requestLog)
 	api.RegisterHandlers(&guardedRouter{e: e, read: s.bearer, admin: s.adminBearer}, s)
+	// A WebSocket client cannot set headers, so the stream has its own key
+	// check and stays outside the guarded router.
+	e.GET("/api/stream", s.stream)
 	return e
 }
 

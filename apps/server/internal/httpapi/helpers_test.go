@@ -23,6 +23,7 @@ import (
 	"git-event-hub/internal/metrics"
 	"git-event-hub/internal/sink"
 	"git-event-hub/internal/sink/sinktest"
+	"git-event-hub/internal/store"
 	"git-event-hub/internal/store/storetest"
 
 	_ "git-event-hub/internal/source/githubapp"
@@ -106,6 +107,13 @@ type testHub struct {
 
 func newHub(t *testing.T, yaml string) *testHub {
 	t.Helper()
+	return newHubOn(t, yaml, storetest.New(t).Store(), zap.NewNop(), nil)
+}
+
+// newHubOn is newHub on a store of the caller. tune, when set, changes the
+// hub before it starts.
+func newHubOn(t *testing.T, yaml string, st *store.Store, log *zap.Logger, tune func(*hub.Hub)) *testHub {
+	t.Helper()
 	resetFakes()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
@@ -113,9 +121,12 @@ func newHub(t *testing.T, yaml string) *testHub {
 	e := &env{m: map[string]string{"T_GH": ghSecret, "T_GL": glToken, "T_API": apiToken, "HUB_ADMIN_TOKEN": adminToken}}
 	cs, err := config.NewStore(path, hub.Check(e.get), zap.NewNop())
 	require.NoError(t, err)
-	h, err := hub.New(storetest.New(t).Store(), cs, metrics.New(), zap.NewNop(), e.get)
+	h, err := hub.New(st, cs, metrics.New(), log, e.get)
 	require.NoError(t, err)
 	h.SetPollInterval(10 * time.Millisecond)
+	if tune != nil {
+		tune(h)
+	}
 	require.NoError(t, h.Start())
 	t.Cleanup(h.Stop)
 	srv := httptest.NewServer(httpapi.New(h, cs, e.get, zap.NewNop(), "test"))
