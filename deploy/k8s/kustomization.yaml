@@ -23,6 +23,6 @@ generatorOptions:
 # all-digit sha would be read as a number. 0000000 is the tag before the first build.
 images:
   - name: ghcr.io/kevinle128/git-event-hub
-    newTag: "721d4b5"
+    newTag: "8cf47ca"
   - name: ghcr.io/kevinle128/git-event-hub-hook-sync
-    newTag: "721d4b5"
+    newTag: "8cf47ca"
